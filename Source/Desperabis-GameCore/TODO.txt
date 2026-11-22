@@ -2,15 +2,26 @@ bugs P0:
 - skybox not high engough in general
 - trees blitted into skybox (burning forrest) need alpha
 - inside windmills depth artifacts
+- island visibility in Treppenhaus? Also missing wall in crystal ball cutscene
+- health bar sometimes gone (after F2?)
+- remove deph bias: Hedges
+- you can lose the stick in roof scene
+
 
 bugs P1:
-
+- no lever sound
+- coronas over fire in training
+- corona in room with spider (training)
+- burning flames are not flickering. Also light color
+/ when overwriting savegame, the old name appears for a frame after confirmation
 
 improvements:
 - look through ceiling when sliding down in cathedral
 - list sounds/effects as enums
-- Key in the bucket on the rope: Shouldn't the rope swing?
 - digging for key with the shovel (L19): Currently cut by ground texture
+
+Levels to test:
+- Submarine - make easier or mark path
 
 missing
 - Settings
@@ -19,6 +30,7 @@ missing
 
 ---------------------------------------------
 Fixed:
+- Key in the bucket on the rope: Shouldn't the rope swing?
 - island visibility (graveyard)
 - witch head pointing down
 - key in windmill level not reachable
