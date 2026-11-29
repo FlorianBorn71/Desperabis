@@ -300,6 +300,7 @@ namespace Desperabis
         DebugNextGamePartKey,
         QuickSaveKey,
         QuickLoadKey,
+        SwapHandsKey,
         Count
     };
 
@@ -309,6 +310,7 @@ namespace Desperabis
         virtual ~InputHandler() = default;
         virtual bool IsKeyPressed(InputKey key) = 0;
         virtual bool WasAnyKeyPressed() { return false; }
+        virtual std::optional<std::uint16_t> PressedKeyboardKey() { return std::nullopt; }
     };
 
     class GameContext
@@ -352,6 +354,13 @@ namespace Desperabis
         // Call every host frame, including zero-tick frames and modal/loading states.
         // Owns 33 Hz gameplay timing, input edges/repeat, and nonblocking page dispatch.
         ApplicationUpdateResult UpdateApplication(double elapsedSeconds, InputHandler& input);
+        const GameSettings& GetSettings() const { return settings; }
+        bool IsDisplayChangePending() const { return displayConfirmationSeconds > 0; }
+        void InitializeSettings(const GameSettings& value)
+        {
+            ValidateSettings(value);
+            settings = settingsDraft = value;
+        }
         ApplicationPresentation GetApplicationPresentation() const;
         const std::array<RawGameObject, 166>& GetWorldObjects() const;
         // Resolve renderer-only attachments without rewriting native save records.
@@ -644,6 +653,9 @@ namespace Desperabis
         virtual std::optional<std::int16_t> ShowChapterSelection();
         virtual MenuPage RunGameplay();
         virtual MenuPage ShowSettings();
+        virtual void ApplyDisplaySettings(const GameSettings&) {}
+        virtual void PreviewSettingsVolumes(std::uint8_t, std::uint8_t) {}
+        virtual void WriteSettings(const GameSettings&) { throw std::runtime_error("The host must implement settings persistence."); }
         virtual MenuPage ShowConfiguration();
         virtual MenuPage ShowLoadGame();
         virtual MenuPage ShowSaveGame();
@@ -654,6 +666,15 @@ namespace Desperabis
         virtual void InitializeNewGame(std::int16_t chapter);
 
     private:
+        GameSettings settings, settingsDraft;
+        std::array<std::uint16_t, BindingActions.size()> pendingKeyboard{};
+        std::size_t keyboardSetupIndex = 0;
+        std::uint8_t settingsFocus = 0;
+        double displayConfirmationSeconds = 0;
+        std::string settingsError;
+        void LeaveSettings();
+        void SaveSettingsAndLeave();
+        void RevertDisplaySettings();
         struct BossFall
         {
             int bossSlot, trapSlot, rootSlot;

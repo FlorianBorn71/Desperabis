@@ -215,6 +215,33 @@ public:
             }
             Check(!audio.IsChannelPlaying(0), "Volume test sample did not finish.");
         }
+        const auto measure = [&]
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            Check(SUCCEEDED(output->GetEffectParameters(0, &levels, sizeof(levels))), "Cannot read settings volume output.");
+            return *std::max_element(rms.begin(), rms.end());
+        };
+        audio.SetSettingsVolumes(0.25f, 0.f);
+        audio.PlaySample(0, 1, 255);
+        Check(std::abs(measure() - fullVolumeRms * 0.25f) < fullVolumeRms * 0.03f,
+            "Effects slider must attenuate actual output independently of muted music.");
+        audio.SetSettingsVolumes(0.5f, 0.f);
+        Check(std::abs(measure() - fullVolumeRms * 0.5f) < fullVolumeRms * 0.03f,
+            "Effects slider must change a currently playing sample without restarting it.");
+        audio.StopAllSamples();
+        audio.CreateMusicPlayback(audio.GetSamplePcm(1), true);
+        audio.StartAmbientPlayback();
+        audio.SetSettingsVolumes(0.f, 0.4f);
+        Check(std::abs(measure() - fullVolumeRms * 0.4f) < fullVolumeRms * 0.03f,
+            "Music slider must change actual loop output independently of muted effects.");
+        audio.SetSettingsVolumes(1.f, 0.2f);
+        Check(std::abs(measure() - fullVolumeRms * 0.2f) < fullVolumeRms * 0.03f,
+            "Changing effects volume must not override an existing music gain.");
+        audio.SetAmbientGain(0.5f);
+        Check(std::abs(measure() - fullVolumeRms * 0.1f) < fullVolumeRms * 0.03f,
+            "Screen fades must multiply, not replace, user music volume.");
+        Reject<std::invalid_argument>([&] { audio.SetSettingsVolumes(-1.f, 1.f); });
+        Reject<std::invalid_argument>([&] { audio.SetSettingsVolumes(1.f, std::numeric_limits<float>::quiet_NaN()); });
     }
 };
 

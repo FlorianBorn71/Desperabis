@@ -22,6 +22,7 @@ cbuffer GlobalsConstantBuffer : register(b0)
     int NumVisibleLights; // number of entries in LightListConstantBuffer
     int NumVisibleCoronas; // not used here
     float SpecularAmount, SpecularExponent;
+    float4 ViewportOriginAndTextureInvSize; // xy=pixel origin, zw=inverse full texture size
 };
 
 cbuffer InstanceConstantBuffer : register(b1)
@@ -447,7 +448,9 @@ GeometryShaderInput_Corona vs_main_corona(VertexShaderInput In)
         for (int x = -pixelRad; x <= pixelRad; x++)
         {
             float uOfs = x * RenderTargetSize.z; // 1/width
-            float4 texCol = baseTexture.SampleLevel(defaultSampler, screenPos.xy + float2(uOfs,vOfs), 0);
+            float2 depthUV = ((screenPos.xy + float2(uOfs,vOfs)) * RenderTargetSize.xy +
+                ViewportOriginAndTextureInvSize.xy) * ViewportOriginAndTextureInvSize.zw;
+            float4 texCol = baseTexture.SampleLevel(defaultSampler, depthUV, 0);
             float depthDiff = (texCol.r > coronaDepth) ? fraction : 0.f;
             accum += depthDiff;
         }
@@ -573,7 +576,8 @@ float4 ps_main_receiver(PixelShaderInput_Mirror input) : SV_TARGET
     nrmlMap.xy *= 0.030f; // pertubation amount
     nrmlMap.xy /= input.position.w; // perspective
 
-    float2 rtUV = input.position.xy * ScreenToRTUV.xy + TextureAtlas[0].textureAtlasData.zw + nrmlMap.xy;
+    float2 rtUV = (input.position.xy - ViewportOriginAndTextureInvSize.xy) *
+        ScreenToRTUV.xy + TextureAtlas[0].textureAtlasData.zw + nrmlMap.xy;
  //   float depthTex = tex3.Sample(samplerRT, rtUV).x;
 
     rtUV.x = rtUV.x * ScreenToRTUV.z + ScreenToRTUV.w; // mirror the u coordinate for mirrors, not refraction

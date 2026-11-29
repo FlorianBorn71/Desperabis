@@ -46,6 +46,7 @@
   <ItemGroup>
     <ClCompile Include="..\Decompile\Scaffold\GameContext.cpp" />
     <ClCompile Include="..\Decompile\Scaffold\ApplicationFlow.cpp" />
+    <ClCompile Include="..\Decompile\Scaffold\GameSettings.cpp" />
     <ClCompile Include="..\Decompile\Scaffold\Cutscene.cpp" />
     <ClCompile Include="..\Decompile\Scaffold\StoryBook.cpp" />
     <ClCompile Include="..\Decompile\Scaffold\StringResources.cpp" />
@@ -73,6 +74,7 @@
     <ClInclude Include="..\Decompile\Scaffold\SaveGame.h" />
     <ClInclude Include="..\Decompile\Scaffold\GameRuntime.h" />
     <ClInclude Include="..\Decompile\Scaffold\ApplicationFlow.h" />
+    <ClInclude Include="..\Decompile\Scaffold\GameSettings.h" />
     <ClInclude Include="..\Decompile\Scaffold\BehaviorDispatch.h" />
     <ClInclude Include="..\Decompile\Scaffold\GameEnums.h" />
     <ClInclude Include="..\Decompile\Scaffold\GameMath.h" />

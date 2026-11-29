@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameRuntime.h"
+#include "GameSettings.h"
 
 #include <cstdint>
 #include <string>
@@ -40,6 +41,9 @@ namespace Desperabis
         ResourcePresentationLast = 299,
         CodeBook = 300, // Host modal for the native blocking book reader, not a DOS page number.
         StoryBook = 301,
+        KeyboardLayout = 302,
+        KeyboardSetup = 303,
+        DisplayConfirmation = 304,
         Quit = 0xffff
     };
 
@@ -161,6 +165,8 @@ namespace Desperabis
     {
         return page == MenuPage::MainMenu || page == MenuPage::AlternateMainMenu ||
             page == MenuPage::ChapterSelection || page == MenuPage::LoadGame ||
-            page == MenuPage::SaveGame || page == MenuPage::Settings;
+            page == MenuPage::SaveGame || page == MenuPage::Settings ||
+            page == MenuPage::KeyboardLayout || page == MenuPage::KeyboardSetup ||
+            page == MenuPage::DisplayConfirmation;
     }
 }

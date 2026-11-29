@@ -42,12 +42,13 @@ namespace
 	static_assert(g_numObjectSlots == LevelScene::ObjectSlotCount);
 	// OBJPOS has no player record, so the initial view vector is a host choice.
 	// GameContext seeds the player heading from it at load and rewrites velocityX/Z from the heading every tick.
-	constexpr int g_initialWidth = 1280;
-	constexpr int g_initialHeight = 800;
 	const wchar_t* g_windowClass = L"DesperabisGameDX11Window";
 	const wchar_t* g_windowTitle = L"Desperabis (DX11)";
 
 	HWND g_hWnd = nullptr;
+	Desperabis::GameSettings g_displaySettings;
+	bool g_changingDisplay = false;
+	std::array<bool, 256> g_pressedKeyboardKeys{};
 
 	// DX
 	ComPtr<ID3D11Device3> g_d3dDevice;
@@ -94,18 +95,48 @@ namespace
 	{
 		if (FAILED(hr))
 		{
-			assert(false && "Operation failed");
+			throw std::runtime_error("DirectX operation failed (HRESULT " + std::to_string(hr) + ").");
 		}
 	}
 
 	std::vector<byte> ReadGameFile(const std::wstring& filename);
 	std::filesystem::path SaveFilePath(std::uint8_t slot);
+	std::filesystem::path SettingsFilePath();
+	void ChangeDisplaySettings(const Desperabis::GameSettings& settings);
 	void ClearGameObjects();
 	void ReportGameCoreError(const char* context, const std::string& error);
 
 	class GameAppContext final : public Desperabis::GameContext
 	{
 	public:
+		void ApplyDisplaySettings(const Desperabis::GameSettings& settings) override
+		{
+			ChangeDisplaySettings(settings);
+		}
+
+		void PreviewSettingsVolumes(std::uint8_t sound, std::uint8_t music) override
+		{
+			g_audioPlayer->SetSettingsVolumes(sound / 100.f, music / 100.f);
+		}
+
+		void WriteSettings(const Desperabis::GameSettings& settings) override
+		{
+			const auto path = SettingsFilePath();
+			auto temporary = path;
+			temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+			const auto contents = Desperabis::EncodeSettings(settings);
+			std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+			if (!file) { throw std::runtime_error("Cannot create settings.json next to the executable."); }
+			file.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+			file.close();
+			if (!file || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			{
+				const auto error = GetLastError();
+				if (!DeleteFileW(temporary.c_str())) { throw std::runtime_error("Settings write and temporary-file cleanup failed."); }
+				throw std::runtime_error("Cannot save settings.json (Windows error " + std::to_string(error) + ").");
+			}
+		}
+
 		void OnObjectUpdateFailed(int slot, Desperabis::BehaviorType behavior, std::string_view message) override
 		{
 			const auto* descriptor = Desperabis::FindBehavior(behavior);
@@ -532,8 +563,11 @@ namespace
 		bool debugNextLevel = false;
 		bool debugNextGamePart = false;
 		bool anyKeyPressed = false;
+		bool swapHands = false;
+		std::optional<std::uint16_t> keyboardKey;
 
 		bool WasAnyKeyPressed() override { return anyKeyPressed; }
+		std::optional<std::uint16_t> PressedKeyboardKey() override { return keyboardKey; }
 
 		bool IsKeyPressed(Desperabis::InputKey key) override
 		{
@@ -567,6 +601,7 @@ namespace
 			case Desperabis::InputKey::InventoryKey: return inventory;
 			case Desperabis::InputKey::QuickSaveKey: return quickSave;
 			case Desperabis::InputKey::QuickLoadKey: return quickLoad;
+			case Desperabis::InputKey::SwapHandsKey: return swapHands;
 			case Desperabis::InputKey::UiUpKey: return uiUp;
 			case Desperabis::InputKey::UiDownKey: return uiDown;
 			case Desperabis::InputKey::UiLeftKey: return uiLeft;
@@ -592,8 +627,17 @@ namespace
 
 		RECT rect;
 		GetClientRect(g_hWnd, &rect);
-		const UINT width = (UINT)__max(1, rect.right - rect.left);
-		const UINT height = (UINT)__max(1, rect.bottom - rect.top);
+		UINT width = (UINT)__max(1, rect.right - rect.left);
+		UINT height = (UINT)__max(1, rect.bottom - rect.top);
+		const auto resolution = Desperabis::ScreenResolutions[g_displaySettings.resolution];
+		if (g_displaySettings.fullscreen)
+		{
+			const double aspect = static_cast<double>(width) / height;
+			width = static_cast<UINT>(std::ceil((std::max)(static_cast<double>(resolution.width), resolution.height * aspect)));
+			height = static_cast<UINT>(std::ceil((std::max)(static_cast<double>(resolution.height), resolution.width / aspect)));
+			width += (width - resolution.width) % 2;
+			height += (height - resolution.height) % 2;
+		}
 
 		if (g_swapChain != nullptr)
 		{
@@ -616,9 +660,10 @@ namespace
 			desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 			desc.BufferCount = 2;
 			desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-			desc.Scaling = DXGI_SCALING_NONE;
+			desc.Scaling = DXGI_SCALING_STRETCH;
 			desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
 			ThrowIfFailed(dxgiFactory->CreateSwapChainForHwnd(g_d3dDevice.Get(), g_hWnd, &desc, nullptr, nullptr, &g_swapChain));
+			ThrowIfFailed(dxgiFactory->MakeWindowAssociation(g_hWnd, DXGI_MWA_NO_ALT_ENTER));
 			ThrowIfFailed(dxgiDevice->SetMaximumFrameLatency(1));
 		}
 
@@ -636,6 +681,11 @@ namespace
 		ThrowIfFailed(g_d3dDevice->CreateDepthStencilView(depthStencil.Get(), &dsvDesc, &g_depthStencilView));
 
 		g_viewport = CD3D11_VIEWPORT(0.0f, 0.0f, (float)width, (float)height);
+		if (g_displaySettings.fullscreen)
+		{
+			g_viewport = CD3D11_VIEWPORT((width - resolution.width) * 0.5f,
+				(height - resolution.height) * 0.5f, static_cast<float>(resolution.width), static_cast<float>(resolution.height));
+		}
 		g_d3dContext->RSSetViewports(1, &g_viewport);
 		if (g_gameCore)
 		{
@@ -655,6 +705,50 @@ namespace
 		if (g_freeCam != nullptr)
 		{
 			g_freeCam->SetWindowCenter(g_viewport.Width * 0.5f, g_viewport.Height * 0.5f);
+		}
+	}
+
+	void ChangeDisplaySettings(const Desperabis::GameSettings& settings)
+	{
+		Desperabis::ValidateSettings(settings);
+		MONITORINFO monitor{sizeof(MONITORINFO)};
+		if (!GetMonitorInfoW(MonitorFromWindow(g_hWnd, MONITOR_DEFAULTTONEAREST), &monitor))
+		{
+			throw std::runtime_error("Cannot determine the current monitor.");
+		}
+		const auto resolution = Desperabis::ScreenResolutions[settings.resolution];
+		RECT bounds{0,0,resolution.width,resolution.height};
+		const LONG_PTR style = (settings.fullscreen ? WS_POPUP : WS_OVERLAPPEDWINDOW) |
+			(GetWindowLongPtrW(g_hWnd, GWL_STYLE) & WS_VISIBLE);
+		if (!settings.fullscreen && !AdjustWindowRect(&bounds, static_cast<DWORD>(style), FALSE))
+		{
+			throw std::runtime_error("Cannot calculate the selected window size.");
+		}
+		if (settings.fullscreen) { bounds = monitor.rcMonitor; }
+		else
+		{
+			const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+			bounds.left = monitor.rcWork.left + (std::max)(0L, (monitor.rcWork.right - monitor.rcWork.left - width) / 2);
+			bounds.top = monitor.rcWork.top + (std::max)(0L, (monitor.rcWork.bottom - monitor.rcWork.top - height) / 2);
+			bounds.right = bounds.left + width;
+			bounds.bottom = bounds.top + height;
+		}
+		g_changingDisplay = true;
+		SetLastError(0);
+		const auto previousStyle = SetWindowLongPtrW(g_hWnd, GWL_STYLE, style);
+		const auto styleError = GetLastError();
+		if ((!previousStyle && styleError) || !SetWindowPos(g_hWnd, nullptr, bounds.left, bounds.top,
+			bounds.right - bounds.left, bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED))
+		{
+			g_changingDisplay = false;
+			throw std::runtime_error("Cannot apply the selected display mode.");
+		}
+		g_displaySettings = settings;
+		g_changingDisplay = false;
+		if (g_d3dDevice)
+		{
+			CreateWindowSizeDependentResources();
+			UpdateProjection();
 		}
 	}
 
@@ -724,6 +818,32 @@ namespace
 		if (directory.filename() == L"Debug") { directory = directory.parent_path(); }
 		return directory / L"SaveGames" / (slot == Desperabis::GameContext::QuickSaveSlot ?
 			L"quicksav.spl" : L"STAND" + std::to_wstring(slot) + L".SPL");
+	}
+
+	std::filesystem::path SettingsFilePath()
+	{
+		std::array<wchar_t, 32768> executable{};
+		const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+		if (length == 0 || length >= executable.size()) { throw std::runtime_error("Cannot locate settings.json."); }
+		return std::filesystem::path(std::wstring(executable.data(), length)).parent_path() / L"settings.json";
+	}
+
+	Desperabis::GameSettings ReadSettings()
+	{
+		const auto path = SettingsFilePath();
+		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		if (!file)
+		{
+			if (!std::filesystem::exists(path)) { return {}; }
+			throw std::runtime_error("Cannot open settings.json.");
+		}
+		const auto size = file.tellg();
+		if (size < 0 || size > 65536) { throw std::runtime_error("Invalid settings.json file size."); }
+		std::string contents(static_cast<std::size_t>(size), '\0');
+		file.seekg(0);
+		file.read(contents.data(), static_cast<std::streamsize>(contents.size()));
+		if (!file) { throw std::runtime_error("Cannot read complete settings.json."); }
+		return Desperabis::DecodeSettings(contents);
 	}
 
 	int16_t ToNativeWord(float value)
@@ -1022,6 +1142,7 @@ namespace
 		}
 
 		g_gameCore = std::make_unique<GameAppContext>();
+		g_gameCore->InitializeSettings(g_displaySettings);
 		const auto strings = ReadGameFile(L"Strings.json");
 		Desperabis::LoadStringResourcesJson(std::string_view(reinterpret_cast<const char*>(strings.data()), strings.size()));
 		g_gameCore->LoadGameParts();
@@ -1038,6 +1159,7 @@ namespace
 			FileManager::Instance().FilenameToNative(L"SAMP\\S_TAB.PRB"));
 		g_gameCore->LoadSoundEffects(soundTable.data(), soundTable.size());
 		g_audioPlayer = std::make_unique<AudioPlayer>(std::move(samples));
+		g_gameCore->PreviewSettingsVolumes(g_displaySettings.soundVolume, g_displaySettings.musicVolume);
 		g_gameCore->audioHandler = g_audioPlayer.get();
 		if (!g_fireballFrames || g_fireballFrames->m_frames.size() != 10)
 		{
@@ -1104,7 +1226,10 @@ namespace
 		g_previousTime = g_currentTime;
 
 		const bool hasFocus = GetForegroundWindow() == g_hWnd;
-		auto IsKeyPressed = [hasFocus](int key) { return hasFocus && (GetAsyncKeyState(key) & 0x8000) != 0; };
+		auto IsKeyPressed = [hasFocus](int key)
+		{
+			return g_pressedKeyboardKeys[key] || (hasFocus && (GetAsyncKeyState(key) & 0x8000) != 0);
+		};
 
 		GameInput input;
 		static std::array<bool, 256> previousKeys{};
@@ -1112,20 +1237,31 @@ namespace
 		{
 			const bool down = IsKeyPressed(keyCode);
 			input.anyKeyPressed |= down && !previousKeys[keyCode];
+			if (down && !previousKeys[keyCode] && keyCode != VK_SHIFT && keyCode != VK_CONTROL &&
+				keyCode != VK_MENU && keyCode != VK_CAPITAL && keyCode != VK_NUMLOCK &&
+				keyCode != VK_SCROLL && keyCode != VK_LWIN && keyCode != VK_RWIN && !input.keyboardKey)
+			{
+				input.keyboardKey = static_cast<std::uint16_t>(keyCode);
+			}
 			previousKeys[keyCode] = down;
 		}
 		if (!g_useFreeCam)
 		{
-			input.forward = IsKeyPressed('W') || IsKeyPressed(VK_UP);
-			input.backward = IsKeyPressed('S') || IsKeyPressed(VK_DOWN);
-			input.strafeLeft = IsKeyPressed('A');
-			input.strafeRight = IsKeyPressed('D');
-			input.turnLeft = IsKeyPressed(VK_LEFT);
-			input.turnRight = IsKeyPressed(VK_RIGHT);
-			input.lookUp = IsKeyPressed(VK_PRIOR);
-			input.lookDown = IsKeyPressed(VK_NEXT);
-			input.centerLook = IsKeyPressed(VK_HOME);
-			input.attack = IsKeyPressed(VK_CONTROL) || IsKeyPressed(VK_LBUTTON);
+			const auto& keys = g_gameCore->GetSettings().keys;
+			input.forward = IsKeyPressed(keys[0]);
+			input.backward = IsKeyPressed(keys[1]);
+			input.turnLeft = IsKeyPressed(keys[2]);
+			input.turnRight = IsKeyPressed(keys[3]);
+			input.strafeLeft = IsKeyPressed(keys[4]);
+			input.strafeRight = IsKeyPressed(keys[5]);
+			input.crouch = IsKeyPressed(keys[6]);
+			input.jump = IsKeyPressed(keys[7]);
+			input.lookUp = IsKeyPressed(keys[8]);
+			input.lookDown = IsKeyPressed(keys[9]);
+			input.centerLook = IsKeyPressed(keys[10]);
+			input.attack = IsKeyPressed(keys[11]) || IsKeyPressed(VK_LBUTTON);
+			input.interaction = IsKeyPressed(keys[12]);
+			input.swapHands = IsKeyPressed(keys[13]);
 			input.selectDagger = IsKeyPressed('1');
 			input.selectSword = IsKeyPressed('2');
 			input.selectBucket = IsKeyPressed('9');
@@ -1133,10 +1269,7 @@ namespace
 			{
 				input.selectOtherWeapons[weapon] = IsKeyPressed('3' + static_cast<int>(weapon));
 			}
-			input.jump = IsKeyPressed(VK_SPACE);
-			input.crouch = IsKeyPressed('C');
 		}
-		input.interaction = IsKeyPressed(VK_RETURN);
 		input.mainMenu = IsKeyPressed(VK_F1);
 		input.inventory = IsKeyPressed(VK_F2);
 		input.quickSave = IsKeyPressed(VK_F5);
@@ -1149,6 +1282,7 @@ namespace
 		input.uiCancel = IsKeyPressed(VK_ESCAPE);
 		input.debugNextLevel = IsKeyPressed(VK_TAB) && !IsKeyPressed(VK_SHIFT);
 		input.debugNextGamePart = IsKeyPressed(VK_TAB) && IsKeyPressed(VK_SHIFT);
+		g_pressedKeyboardKeys.fill(false);
 
 		Desperabis::ApplicationUpdateResult application;
 		const auto levelBeforeUpdate = g_gameCore->GetLoadedLevelNumber();
@@ -1389,20 +1523,33 @@ namespace
 			}
 			return 0;
 		case WM_SIZE:
-			if (g_d3dDevice != nullptr && wParam != SIZE_MINIMIZED)
+			if (g_d3dDevice != nullptr && wParam != SIZE_MINIMIZED && !g_changingDisplay)
 			{
 				CreateWindowSizeDependentResources();
 				UpdateProjection();
 			}
 			return 0;
+		case WM_SYSKEYDOWN:
 		case WM_KEYDOWN:
+			if ((lParam & (1 << 30)) == 0)
+			{
+				auto key = static_cast<UINT>(wParam);
+				if (key == VK_SHIFT) { key = MapVirtualKeyW((lParam >> 16) & 255, MAPVK_VSC_TO_VK_EX); }
+				else if (key == VK_CONTROL) { key = (lParam & (1 << 24)) ? VK_RCONTROL : VK_LCONTROL; }
+				else if (key == VK_MENU) { key = (lParam & (1 << 24)) ? VK_RMENU : VK_LMENU; }
+				if (key < g_pressedKeyboardKeys.size()) { g_pressedKeyboardKeys[key] = true; }
+			}
 			if (wParam == 'F' && (lParam & (1 << 30)) == 0 && g_initialized &&
-				g_gameCore->GetMenuPage() == Desperabis::MenuPage::Gameplay)
+				g_gameCore->GetMenuPage() == Desperabis::MenuPage::Gameplay &&
+				std::find(g_gameCore->GetSettings().keys.begin(), g_gameCore->GetSettings().keys.end(), 'F') ==
+					g_gameCore->GetSettings().keys.end())
 			{
 				ToggleFreeCamera();
 			}
 			else if (wParam == 'N' && (lParam & (1 << 30)) == 0 && g_initialized &&
-				g_gameCore->GetMenuPage() == Desperabis::MenuPage::Gameplay)
+				g_gameCore->GetMenuPage() == Desperabis::MenuPage::Gameplay &&
+				std::find(g_gameCore->GetSettings().keys.begin(), g_gameCore->GetSettings().keys.end(), 'N') ==
+					g_gameCore->GetSettings().keys.end())
 			{
 				g_gameCore->DEBUG_noPlayerCollision = !g_gameCore->DEBUG_noPlayerCollision;
 				g_gameCore->weaponAmounts[7] = 360;
@@ -1432,13 +1579,30 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR,
 	wcex.lpszClassName = g_windowClass;
 	RegisterClassExW(&wcex);
 
-	RECT rect = { 0, 0, g_initialWidth, g_initialHeight };
+	const auto settingsFailure = [](const char* error)
+	{
+		ReportGameCoreError("settings load failed", error);
+		const std::string message = std::string("Cannot load settings.json; using defaults.\n\n") + error;
+		MessageBoxA(nullptr, message.c_str(), "Desperabis settings", MB_ICONWARNING);
+	};
+	try { g_displaySettings = ReadSettings(); }
+	catch (const std::runtime_error& error) { settingsFailure(error.what()); }
+	catch (const std::invalid_argument& error) { settingsFailure(error.what()); }
+	const auto resolution = Desperabis::ScreenResolutions[g_displaySettings.resolution];
+	RECT rect = { 0, 0, resolution.width, resolution.height };
 	AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
 	g_hWnd = CreateWindowW(g_windowClass, g_windowTitle, WS_OVERLAPPEDWINDOW,
 		CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top,
 		nullptr, nullptr, hInstance, nullptr);
 	if (g_hWnd == nullptr)
 	{
+		return 1;
+	}
+	try { ChangeDisplaySettings(g_displaySettings); }
+	catch (const std::runtime_error& error)
+	{
+		MessageBoxA(g_hWnd, error.what(), "Desperabis display initialization failed", MB_ICONERROR);
+		DestroyWindow(g_hWnd);
 		return 1;
 	}
 
@@ -1470,13 +1634,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR,
 			continue;
 		}
 
-		if (g_initialized && !IsIconic(g_hWnd))
+		if (g_initialized && (!IsIconic(g_hWnd) || g_gameCore->IsDisplayChangePending()))
 		{
 			try
 			{
 				Update();
 				if (g_gameCore->GetMenuPage() == Desperabis::MenuPage::Quit) { DestroyWindow(g_hWnd); }
-				else { Render(); }
+				else if (!IsIconic(g_hWnd)) { Render(); }
 			}
 			catch (const std::exception& error)
 			{

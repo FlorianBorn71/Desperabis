@@ -114,6 +114,7 @@ protected:
         int NumVisibleLights;
         int NumVisibleCoronas;
         float specularAmount, specularExponent;
+        Float4Storage viewportOriginAndTextureInvSize;
     };
 
     struct InstanceData

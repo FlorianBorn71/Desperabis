@@ -32,6 +32,7 @@ public:
     void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool looping) override;
     void StartUnderwaterPlayback(std::uint8_t sample, std::uint8_t volume) override;
     void StopUnderwaterPlayback() override;
+    void SetSettingsVolumes(float soundGain, float musicGain);
 
 private:
     friend class AudioPlayerVolumeTest;
@@ -50,7 +51,7 @@ private:
         void operator()(IXAudio2Voice* voice) const { voice->DestroyVoice(); }
     };
 
-    std::unique_ptr<IXAudio2SourceVoice, DestroyVoice> CreateChannel(bool enableFilter = false);
+    std::unique_ptr<IXAudio2SourceVoice, DestroyVoice> CreateChannel(bool enableFilter = false, bool ambient = false);
     IXAudio2SourceVoice* GetChannel(std::size_t channel) const;
     const std::vector<byte>& GetSamplePcm(std::uint8_t sample) const;
     void ValidateAmbientWrite(std::size_t offset, std::size_t length) const;
@@ -59,6 +60,7 @@ private:
     std::vector<std::shared_ptr<const SoundSample>> m_samples;
     Microsoft::WRL::ComPtr<IXAudio2> m_engine;
     std::unique_ptr<IXAudio2MasteringVoice, DestroyVoice> m_masteringVoice;
+    std::unique_ptr<IXAudio2SubmixVoice, DestroyVoice> m_effectsMix, m_ambientMix;
     std::vector<byte> m_ambientPcm;
     std::size_t m_ambientLoopLength = 0;
     bool m_buildingAmbient = false;

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <algorithm>
 
 using namespace Desperabis;
 
@@ -37,6 +38,8 @@ namespace
         int calls = 0;
         void Set(InputKey key, bool value) { keys.at(static_cast<std::size_t>(key)) = value; }
         bool IsKeyPressed(InputKey key) override { ++calls; return keys.at(static_cast<std::size_t>(key)); }
+        std::optional<std::uint16_t> keyboardKey;
+        std::optional<std::uint16_t> PressedKeyboardKey() override { return keyboardKey; }
     };
 
     class Host final : public GameContext
@@ -50,6 +53,28 @@ namespace
         bool writeFails = false;
         int saveWrites = 0;
         std::string prompt;
+        std::vector<GameSettings> displayChanges;
+        std::optional<GameSettings> savedSettings;
+        std::vector<std::pair<std::uint8_t, std::uint8_t>> volumePreviews;
+        bool settingsWriteFails = false, displayChangeFails = false;
+        void ApplyDisplaySettings(const GameSettings& value) override
+        {
+            if (displayChangeFails)
+            {
+                displayChangeFails = false;
+                throw std::runtime_error("Test display mode failed.");
+            }
+            displayChanges.push_back(value);
+        }
+        void PreviewSettingsVolumes(std::uint8_t sound, std::uint8_t music) override
+        {
+            volumePreviews.emplace_back(sound, music);
+        }
+        void WriteSettings(const GameSettings& value) override
+        {
+            if (settingsWriteFails) { throw std::runtime_error("Test settings disk full."); }
+            savedSettings = value;
+        }
         void PromptUserMessage(std::string_view text, std::int16_t) override { prompt = text; }
         std::vector<std::uint8_t> LoadFile(std::string_view filename) override
         {
@@ -401,7 +426,12 @@ namespace
             checkLayout(host, page == MenuPage::LoadGame ? 11 : slots ? 10 : 6, slots);
         }
         host.SetMenuPage(MenuPage::Settings);
-        checkLayout(host, 1, false);
+        const auto settingsPresentation = host.GetApplicationPresentation();
+        Check(std::count_if(settingsPresentation.commands.begin(), settingsPresentation.commands.end(), [](const auto& command)
+        {
+            const auto* text = std::get_if<UiText>(&command);
+            return text && text->x == 60;
+        }) == 8, "Settings must show all eight labeled rows in a separate values/controls layout.");
         host.SetMenuPage(MenuPage::Gameplay);
         Tap(host, input, InputKey::InventoryKey);
         const auto name = [&]() -> std::string
@@ -874,6 +904,144 @@ namespace
         Move(host, input, InputKey::UiDownKey);
         Tap(host, input, InputKey::UiConfirmKey);
         Check(contains("This slot is empty."), "An empty slot must not pretend to load successfully.");
+    }
+
+    void TestSettings()
+    {
+        GameSettings custom;
+        custom.resolution = 2;
+        custom.fullscreen = true;
+        custom.soundVolume = 25;
+        custom.musicVolume = 80;
+        custom.keys[0] = 'W';
+        Check(EncodeSettings(DecodeSettings(EncodeSettings(custom))) == EncodeSettings(custom),
+            "Settings JSON must round-trip display, independent volumes and bindings.");
+        for (const auto text : {"{", "{}", "null",
+            "{\"version\":1,\"resolution\":-1,\"fullscreen\":false,\"sound_volume\":100,\"music_volume\":100,\"keys\":{}}"})
+        {
+            ExpectError<std::invalid_argument>([&] { DecodeSettings(text); });
+        }
+        auto broken = custom;
+        broken.keys[1] = broken.keys[0];
+        ExpectError<std::invalid_argument>([&] { EncodeSettings(broken); });
+        broken = custom;
+        broken.soundVolume = 101;
+        ExpectError<std::invalid_argument>([&] { EncodeSettings(broken); });
+        broken = custom;
+        broken.resolution = 255;
+        ExpectError<std::invalid_argument>([&] { EncodeSettings(broken); });
+        for (const auto reserved : {0, 0x1b, 0x31, 0x70, 0x71, 0x74, 0x75, 256})
+        {
+            broken = custom;
+            broken.keys[0] = static_cast<std::uint16_t>(reserved);
+            ExpectError<std::invalid_argument>([&] { EncodeSettings(broken); });
+        }
+
+        Host host;
+        Input input;
+        host.SetMenuPage(MenuPage::Settings);
+        Tap(host, input, InputKey::UiRightKey);
+        Check(host.displayChanges.empty() && host.GetSettings().resolution == 0,
+            "Changing a resolution row must not resize immediately.");
+        Move(host, input, InputKey::UiDownKey, 2);
+        Tap(host, input, InputKey::UiLeftKey);
+        Move(host, input, InputKey::UiDownKey);
+        Tap(host, input, InputKey::UiLeftKey);
+        Tap(host, input, InputKey::UiLeftKey);
+        Check(host.volumePreviews.back().first == 95 && host.volumePreviews.back().second == 90,
+            "The two volume sliders must preview independently.");
+        Tap(host, input, InputKey::UiCancelKey);
+        Check(host.GetMenuPage() == MenuPage::DisplayConfirmation && host.displayChanges.back().resolution == 1 &&
+            !host.savedSettings, "Leaving settings must preview the display, not persist an unconfirmed mode.");
+        host.UpdateApplication(15, input);
+        Check(host.GetMenuPage() == MenuPage::Settings && host.displayChanges.back().resolution == 0 &&
+            !host.savedSettings, "An exact 15-second timeout must restore the previous display even after a host stall.");
+        Tap(host, input, InputKey::UiCancelKey);
+        Check(host.savedSettings && host.savedSettings->resolution == 0 &&
+            host.GetSettings().soundVolume == 95 && host.GetSettings().musicVolume == 90,
+            "Leaving after rollback must persist the reverted display and retained independent volumes.");
+
+        host.SetMenuPage(MenuPage::Settings);
+        Tap(host, input, InputKey::UiRightKey);
+        Tap(host, input, InputKey::UiCancelKey);
+        Tap(host, input, InputKey::UiConfirmKey);
+        Check(host.GetMenuPage() == MenuPage::MainMenu && host.GetSettings().resolution == 1 &&
+            host.savedSettings->resolution == 1, "Confirming a display must apply and persist the new mode.");
+        host.SetMenuPage(MenuPage::Settings);
+        Tap(host, input, InputKey::UiRightKey);
+        Tap(host, input, InputKey::UiCancelKey);
+        Tap(host, input, InputKey::UiCancelKey);
+        Check(host.GetMenuPage() == MenuPage::Settings && host.displayChanges.back().resolution == 1,
+            "Escape in display confirmation must restore the last accepted mode.");
+
+        Host keys;
+        keys.SetMenuPage(MenuPage::Settings);
+        Move(keys, input, InputKey::UiDownKey, 5);
+        Tap(keys, input, InputKey::UiConfirmKey);
+        const auto enterKey = [&](std::uint16_t key)
+        {
+            input.keyboardKey = key;
+            keys.UpdateApplication(0, input);
+            input.keyboardKey.reset();
+        };
+        enterKey('W');
+        const auto rows = [&](const ApplicationPresentation& presentation)
+        {
+            return std::count_if(presentation.commands.begin(), presentation.commands.end(), [](const auto& command)
+            {
+                const auto* text = std::get_if<UiText>(&command);
+                return text && text->alignment == UiTextAlignment::Right;
+            });
+        };
+        Check(rows(keys.GetApplicationPresentation()) == 2, "Only completed rows and the next binding may appear.");
+        enterKey('W');
+        enterKey(0x74);
+        Check(rows(keys.GetApplicationPresentation()) == 2,
+            "Duplicate and reserved keys must not advance the wizard.");
+        Tap(keys, input, InputKey::UiCancelKey);
+        Tap(keys, input, InputKey::UiCancelKey);
+        Check(keys.GetSettings().keys == GameSettings{}.keys, "Escape must discard an incomplete keyboard layout.");
+        keys.SetMenuPage(MenuPage::Settings);
+        Move(keys, input, InputKey::UiDownKey, 5);
+        Tap(keys, input, InputKey::UiConfirmKey);
+        for (std::size_t i = 0; i < BindingActions.size(); ++i) { enterKey(static_cast<std::uint16_t>('A' + i)); }
+        Check(keys.GetMenuPage() == MenuPage::Settings && keys.GetSettings().keys == GameSettings{}.keys,
+            "Completed bindings must remain pending until leaving Settings.");
+        Tap(keys, input, InputKey::UiCancelKey);
+        Check(keys.GetSettings().keys[0] == 'A' && keys.savedSettings->keys[13] == 'N',
+            "All fourteen newly captured bindings must be committed together.");
+        keys.SetMenuPage(MenuPage::Settings);
+        Move(keys, input, InputKey::UiDownKey, 6);
+        Tap(keys, input, InputKey::UiConfirmKey);
+        Tap(keys, input, InputKey::UiCancelKey);
+        Check(EncodeSettings(keys.GetSettings()) == EncodeSettings(GameSettings{}), "Restore defaults must reset all settings.");
+
+        Host failure;
+        failure.SetMenuPage(MenuPage::Settings);
+        Tap(failure, input, InputKey::UiRightKey);
+        failure.displayChangeFails = true;
+        Tap(failure, input, InputKey::UiCancelKey);
+        Check(failure.GetMenuPage() == MenuPage::Settings && failure.displayChanges.back().resolution == 0,
+            "Failed display changes must roll back and remain in Settings.");
+        Tap(failure, input, InputKey::UiCancelKey);
+        failure.settingsWriteFails = true;
+        Tap(failure, input, InputKey::UiConfirmKey);
+        Check(failure.GetMenuPage() == MenuPage::Settings && failure.GetSettings().resolution == 0 &&
+            !failure.savedSettings && failure.displayChanges.back().resolution == 0,
+            "A settings write failure must surface an error and roll back the provisional display.");
+
+        Host hands;
+        Ready(hands, input);
+        hands.inventory[0] = Item(CollisionType::Weapon, static_cast<std::int16_t>(WeaponType::Dagger));
+        hands.inventory[1] = Item(CollisionType::Weapon, static_cast<std::int16_t>(WeaponType::Sword));
+        hands.RefreshWeaponInventory();
+        const auto left = hands.inventory[0], right = hands.inventory[1];
+        Tap(hands, input, InputKey::SwapHandsKey);
+        Check(Same(hands.inventory[0], right) && Same(hands.inventory[1], left),
+            "Swap-hands hotkey must exchange the native hand slots through inventory bookkeeping.");
+        hands.weaponAnimationSpeed = 1;
+        Tap(hands, input, InputKey::SwapHandsKey);
+        Check(Same(hands.inventory[0], right), "Swapping hands must not interrupt an active weapon animation.");
     }
 
     void TestQuickSaveLoad()
@@ -1441,6 +1609,7 @@ int main(int argc, char** argv)
         TestScreenFades();
         TestSaveLoadMenus();
         TestQuickSaveLoad();
+        TestSettings();
         TestQuickSaveFailures();
         TestInventorySelectionAndNavigation();
         TestRepeatPulseAndInputLeakage();

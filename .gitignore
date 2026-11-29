@@ -11,6 +11,7 @@
 
 # Build output of Desperabis-Game-DX11
 Bin/Desperabis-Game-DX11.exe
+/Bin/settings.json
 /Source/NewRenderer/bin/
 
 # Packing tool

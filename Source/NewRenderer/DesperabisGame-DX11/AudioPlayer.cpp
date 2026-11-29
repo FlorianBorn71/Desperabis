@@ -57,10 +57,29 @@ AudioPlayer::AudioPlayer(std::vector<std::shared_ptr<const SoundSample>> samples
     IXAudio2MasteringVoice* masteringVoice = nullptr;
     CheckAudioResult(m_engine->CreateMasteringVoice(&masteringVoice), "Audio output creation");
     m_masteringVoice.reset(masteringVoice);
+    IXAudio2SubmixVoice* effects = nullptr;
+    CheckAudioResult(m_engine->CreateSubmixVoice(&effects, SoundSample::Channels, SoundSample::SampleRate),
+        "Effects mixer creation");
+    m_effectsMix.reset(effects);
+    IXAudio2SubmixVoice* ambient = nullptr;
+    CheckAudioResult(m_engine->CreateSubmixVoice(&ambient, SoundSample::Channels, SoundSample::SampleRate),
+        "Ambient/music mixer creation");
+    m_ambientMix.reset(ambient);
     for (auto& channel : m_channels) { channel = CreateChannel(); }
 }
 
-std::unique_ptr<IXAudio2SourceVoice, AudioPlayer::DestroyVoice> AudioPlayer::CreateChannel(bool enableFilter)
+void AudioPlayer::SetSettingsVolumes(float soundGain, float musicGain)
+{
+    if (!std::isfinite(soundGain) || !std::isfinite(musicGain) ||
+        soundGain < 0 || soundGain > 1 || musicGain < 0 || musicGain > 1)
+    {
+        throw std::invalid_argument("Settings audio gains must be finite and between zero and one.");
+    }
+    CheckAudioResult(m_effectsMix->SetVolume(soundGain), "Effects settings volume");
+    CheckAudioResult(m_ambientMix->SetVolume(musicGain), "Ambient/music settings volume");
+}
+
+std::unique_ptr<IXAudio2SourceVoice, AudioPlayer::DestroyVoice> AudioPlayer::CreateChannel(bool enableFilter, bool ambient)
 {
     WAVEFORMATEX format{};
     format.wFormatTag = WAVE_FORMAT_PCM;
@@ -70,9 +89,13 @@ std::unique_ptr<IXAudio2SourceVoice, AudioPlayer::DestroyVoice> AudioPlayer::Cre
     format.nBlockAlign = format.nChannels * format.wBitsPerSample / 8;
     format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
     IXAudio2SourceVoice* voice = nullptr;
+    XAUDIO2_SEND_DESCRIPTOR send{0, ambient ? m_ambientMix.get() : m_effectsMix.get()};
+    XAUDIO2_VOICE_SENDS sends{1, &send};
     CheckAudioResult(m_engine->CreateSourceVoice(&voice, &format, enableFilter ? XAUDIO2_VOICE_USEFILTER : 0),
         "Audio channel creation");
-    return std::unique_ptr<IXAudio2SourceVoice, DestroyVoice>(voice);
+    std::unique_ptr<IXAudio2SourceVoice, DestroyVoice> result(voice);
+    CheckAudioResult(voice->SetOutputVoices(&sends), "Audio mixer routing");
+    return result;
 }
 
 AudioPlayer::~AudioPlayer() = default;
@@ -131,7 +154,7 @@ void AudioPlayer::StopSample(std::size_t channel)
 void AudioPlayer::StartUnderwaterPlayback(std::uint8_t sample, std::uint8_t volume)
 {
     const auto& pcm = GetSamplePcm(sample);
-    auto voice = CreateChannel();
+    auto voice = CreateChannel(false, true);
     XAUDIO2_BUFFER buffer{};
     buffer.AudioBytes = static_cast<UINT32>(pcm.size());
     buffer.pAudioData = pcm.data();
@@ -222,7 +245,7 @@ void AudioPlayer::StartAmbientPlayback()
         throw std::logic_error("Ambient playback requires a completed creation pass.");
     }
     StopAmbientPlayback();
-    auto voice = CreateChannel(true);
+    auto voice = CreateChannel(true, true);
     ConfigureAmbientEnvironment(*voice, m_ambientIndoors, m_ambientGain);
     XAUDIO2_BUFFER buffer{};
     buffer.AudioBytes = static_cast<UINT32>(m_ambientLoopLength);

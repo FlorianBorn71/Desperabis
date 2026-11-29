@@ -29,6 +29,7 @@ namespace Desperabis
 
     float GameContext::GetMenuRowY(std::size_t row) const
     {
+        if (menuPage == MenuPage::Settings) { return 43.f + static_cast<float>(row) * 22.f; }
         if (menuPage == MenuPage::ChapterSelection) { return 68.f + static_cast<float>(row) * 24.f; }
         std::size_t count = 6;
         float spacing = 24.f, height = MenuLineHeight, center = ApplicationPresentation::Height * 0.5f;
@@ -50,10 +51,61 @@ namespace Desperabis
 
     float GameContext::GetMenuCursorTargetY() const
     {
-        if (!UsesMenuBackground(menuPage) || menuPage == MenuPage::Settings) { return 0; }
+        if (!UsesMenuBackground(menuPage)) { return 0; }
+        if (menuPage == MenuPage::Settings) { return GetMenuRowY(settingsFocus) + 5.f; }
         const auto row = menuPage == MenuPage::ChapterSelection ? chapterFocus :
             menuPage == MenuPage::LoadGame || menuPage == MenuPage::SaveGame ? saveFocus : mainMenuFocus;
         return GetMenuRowY(row) + 5.f;
+    }
+
+    void GameContext::SaveSettingsAndLeave()
+    {
+        try
+        {
+            WriteSettings(settingsDraft);
+        }
+        catch (const std::runtime_error& error)
+        {
+            if (displayConfirmationSeconds > 0) { ApplyDisplaySettings(settings); }
+            displayConfirmationSeconds = 0;
+            settingsError = error.what();
+            SetMenuPage(MenuPage::Settings);
+            return;
+        }
+        settings = settingsDraft;
+        displayConfirmationSeconds = 0;
+        SetMenuPage(MenuPage::MainMenu);
+    }
+
+    void GameContext::LeaveSettings()
+    {
+        settingsError.clear();
+        if (settingsDraft.resolution == settings.resolution && settingsDraft.fullscreen == settings.fullscreen)
+        {
+            SaveSettingsAndLeave();
+            return;
+        }
+        try
+        {
+            ApplyDisplaySettings(settingsDraft);
+            displayConfirmationSeconds = 15;
+            SetMenuPage(MenuPage::DisplayConfirmation);
+        }
+        catch (const std::runtime_error& error)
+        {
+            ApplyDisplaySettings(settings);
+            settingsError = error.what();
+        }
+    }
+
+    void GameContext::RevertDisplaySettings()
+    {
+        ApplyDisplaySettings(settings);
+        settingsDraft.resolution = settings.resolution;
+        settingsDraft.fullscreen = settings.fullscreen;
+        displayConfirmationSeconds = 0;
+        settingsError = GetString("settings_display_reverted");
+        SetMenuPage(MenuPage::Settings);
     }
 
     bool GameContext::IsMainMenuActionEnabled(MainMenuAction action) const
@@ -477,6 +529,15 @@ namespace Desperabis
         const auto pageAtStart = menuPage;
         // No real-time catch-up for UI repeat/pulse or world simulation after a long host stall.
         const double delta = std::min(elapsedSeconds, 1.0);
+        if (displayConfirmationSeconds > 0)
+        {
+            displayConfirmationSeconds = std::max(0.0, displayConfirmationSeconds - elapsedSeconds);
+            if (displayConfirmationSeconds == 0)
+            {
+                RevertDisplaySettings();
+                return {};
+            }
+        }
         if (runtimeState != GameRuntimeState::Loading)
         {
             quickSaveFeedbackSeconds = std::max(0.0, quickSaveFeedbackSeconds - elapsedSeconds);
@@ -578,6 +639,11 @@ namespace Desperabis
                 break;
             }
             if (IsBossFallPlaying()) { break; }
+            if (wasPressed(InputKey::SwapHandsKey) && runtimeState == GameRuntimeState::Ready &&
+                playerLife > 0 && !paused && !IsCutscenePlaying() && weaponAnimationSpeed == 0)
+            {
+                SwapInventoryItems(0, 1);
+            }
             if (wasPressed(InputKey::MainMenuKey) || wasPressed(InputKey::UiCancelKey)) { SetMenuPage(MenuPage::MainMenu); }
             else if (wasPressed(InputKey::InventoryKey) && runtimeState == GameRuntimeState::Ready &&
                 !IsCutscenePlaying())
@@ -701,7 +767,72 @@ namespace Desperabis
             }
             break;
         case MenuPage::Settings:
-            if (wasPressed(InputKey::UiCancelKey)) { SetMenuPage(MenuPage::MainMenu); }
+            if (wasPressed(InputKey::UiCancelKey)) { LeaveSettings(); }
+            else
+            {
+                if (navigation == InputKey::UiUpKey && settingsFocus > 0) { --settingsFocus; }
+                if (navigation == InputKey::UiDownKey && settingsFocus < 7) { ++settingsFocus; }
+                const int adjustment = navigation == InputKey::UiLeftKey ? -1 :
+                    navigation == InputKey::UiRightKey ? 1 : 0;
+                const bool confirm = wasPressed(InputKey::UiConfirmKey);
+                if (settingsFocus == 0 && (adjustment || confirm))
+                {
+                    settingsDraft.resolution = static_cast<std::uint8_t>((settingsDraft.resolution +
+                        (adjustment < 0 ? 2 : 1)) % ScreenResolutions.size());
+                }
+                if (settingsFocus == 1 && (adjustment || confirm)) { settingsDraft.fullscreen = !settingsDraft.fullscreen; }
+                if ((settingsFocus == 2 || settingsFocus == 3) && adjustment)
+                {
+                    auto& volume = settingsFocus == 2 ? settingsDraft.soundVolume : settingsDraft.musicVolume;
+                    volume = static_cast<std::uint8_t>(std::clamp(volume + adjustment * 5, 0, 100));
+                    PreviewSettingsVolumes(settingsDraft.soundVolume, settingsDraft.musicVolume);
+                }
+                if (confirm && settingsFocus == 4) { SetMenuPage(MenuPage::KeyboardLayout); }
+                if (confirm && settingsFocus == 5) { SetMenuPage(MenuPage::KeyboardSetup); }
+                if (confirm && settingsFocus == 6)
+                {
+                    settingsDraft = GameSettings{};
+                    PreviewSettingsVolumes(settingsDraft.soundVolume, settingsDraft.musicVolume);
+                    settingsError.clear();
+                }
+                if (confirm && settingsFocus == 7) { LeaveSettings(); }
+            }
+            break;
+        case MenuPage::KeyboardLayout:
+            if (wasPressed(InputKey::UiCancelKey) || wasPressed(InputKey::UiConfirmKey))
+            {
+                SetMenuPage(MenuPage::Settings);
+            }
+            break;
+        case MenuPage::KeyboardSetup:
+            if (wasPressed(InputKey::UiCancelKey))
+            {
+                settingsError.clear();
+                SetMenuPage(MenuPage::Settings);
+            }
+            else if (const auto key = input.PressedKeyboardKey())
+            {
+                const auto end = pendingKeyboard.begin() + keyboardSetupIndex;
+                if (!IsBindableKey(*key)) { settingsError = GetString("settings_reserved_key"); }
+                else if (std::find(pendingKeyboard.begin(), end, *key) != end)
+                {
+                    settingsError = GetString("settings_duplicate_key");
+                }
+                else
+                {
+                    pendingKeyboard[keyboardSetupIndex++] = *key;
+                    settingsError.clear();
+                    if (keyboardSetupIndex == pendingKeyboard.size())
+                    {
+                        settingsDraft.keys = pendingKeyboard;
+                        SetMenuPage(MenuPage::Settings);
+                    }
+                }
+            }
+            break;
+        case MenuPage::DisplayConfirmation:
+            if (wasPressed(InputKey::UiCancelKey)) { RevertDisplaySettings(); }
+            else if (wasPressed(InputKey::UiConfirmKey)) { SaveSettingsAndLeave(); }
             break;
         case MenuPage::ChapterSelection:
             if (wasPressed(InputKey::UiCancelKey)) { SetMenuPage(MenuPage::MainMenu); }
@@ -1005,7 +1136,56 @@ namespace Desperabis
         }
         if (menuPage == MenuPage::Settings)
         {
-            text(MenuTextX, (result.Height - MenuLineHeight) * 0.5f, GetString("menu_settings"), normal, 1.f);
+            text(180, 12, GetString("menu_settings"), normal, 0.85f, UiTextAlignment::Center);
+            constexpr std::array<std::string_view, 8> labels{
+                "settings_resolution", "settings_screen_mode", "settings_sound_volume", "settings_music_volume",
+                "settings_show_keys", "settings_change_keys", "settings_defaults", "settings_back"};
+            for (std::size_t row = 0; row < labels.size(); ++row)
+            {
+                text(60, GetMenuRowY(row), GetString(labels[row]), row == settingsFocus ? bright : normal, 0.62f);
+            }
+            const auto resolution = ScreenResolutions[settingsDraft.resolution];
+            text(230, GetMenuRowY(0), std::to_string(resolution.width) + "x" + std::to_string(resolution.height), normal, 0.62f);
+            text(230, GetMenuRowY(1), GetString(settingsDraft.fullscreen ? "settings_fullscreen" : "settings_windowed"), normal, 0.62f);
+            for (const auto row : {2, 3})
+            {
+                const int volume = row == 2 ? settingsDraft.soundVolume : settingsDraft.musicVolume;
+                const float y = GetMenuRowY(row);
+                const UiColor color = settingsFocus == row ? bright : normal;
+                // Native SCHRIFT2 glyphs: tilde is the track, quote is its ornamental thumb.
+                text(230, y + 3, "~", color, 1.1f);
+                text(236 + volume * 0.6f, y, "\"", color, 1.1f, UiTextAlignment::Center);
+                text(310, GetMenuRowY(row), std::to_string(volume) + "%", normal, 0.55f);
+            }
+            sword(34, menuCursorY);
+            if (!settingsError.empty()) { text(180, 224, settingsError, bright, 0.45f, UiTextAlignment::Center); }
+            return result;
+        }
+        if (menuPage == MenuPage::KeyboardLayout || menuPage == MenuPage::KeyboardSetup)
+        {
+            const bool setup = menuPage == MenuPage::KeyboardSetup;
+            text(180, 8, GetString(setup ? "settings_change_keys" : "settings_show_keys"), normal, 0.8f, UiTextAlignment::Center);
+            const auto count = setup ? std::min(keyboardSetupIndex + 1, BindingActions.size()) : BindingActions.size();
+            for (std::size_t row = 0; row < count; ++row)
+            {
+                const float y = 34 + static_cast<float>(row) * 12.5f;
+                const bool waiting = setup && row == keyboardSetupIndex;
+                text(170, y, GetString("binding_" + std::string(BindingActions[row])) + " :", waiting ? bright : normal,
+                    0.6f, UiTextAlignment::Right);
+                text(184, y, waiting ? GetString("settings_press_key") :
+                    KeyboardKeyName(setup ? pendingKeyboard[row] : settingsDraft.keys[row]), waiting ? bright : normal, 0.6f);
+            }
+            text(180, 222, settingsError.empty() ? GetString("settings_escape_cancel") : settingsError,
+                bright, 0.45f, UiTextAlignment::Center);
+            return result;
+        }
+        if (menuPage == MenuPage::DisplayConfirmation)
+        {
+            text(180, 87, GetString("settings_keep_display"), bright, 0.85f, UiTextAlignment::Center);
+            text(180, 118, FormatString("settings_display_countdown",
+                {{"seconds",std::to_string(static_cast<int>(std::ceil(displayConfirmationSeconds)))}}),
+                normal, 0.65f, UiTextAlignment::Center);
+            text(180, 145, GetString("settings_display_controls"), normal, 0.55f, UiTextAlignment::Center);
             return result;
         }
         if (menuPage == MenuPage::ChapterSelection)

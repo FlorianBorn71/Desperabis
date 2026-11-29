@@ -1273,6 +1273,68 @@ namespace
             draw.EndRenderTargetScope();
             draw.EndRendering();
         }
+        {
+            Target local(device, 360, 240), letterboxed(device, 440, 300);
+            letterboxed.viewport = {40,30,360,240,0,1};
+            Matrix4 projection;
+            projection.CreateProjection(1.5f, 1.1f, 0.001f, 100.f);
+            camera.SetProjectionMatrix(projection);
+            const auto render = [&](Target& target)
+            {
+                renderer.ReInitialize(target.colorView.Get(), target.depthView.Get(), target.viewport);
+                std::vector<std::uint32_t> background(target.width * target.height, 0xff000000);
+                const UINT ox = static_cast<UINT>(target.viewport.TopLeftX);
+                const UINT oy = static_cast<UINT>(target.viewport.TopLeftY);
+                for (UINT y = 0; y < 240; ++y)
+                {
+                    for (UINT x = 0; x < 360; ++x)
+                    {
+                        background[(y + oy) * target.width + x + ox] =
+                            (32 + x / 2) | ((32 + y / 2) << 8) | 0xff780000;
+                    }
+                }
+                context->UpdateSubresource(target.color.Get(), 0, nullptr, background.data(), target.width * 4, 0);
+                context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+                VisibilityResult elements;
+                elements.m_mainCamera = &camera;
+                RenderContextDX11 draw(renderer, elements, settings, stats);
+                draw.BeginRendering();
+                draw.BeginRenderTargetScope(RenderTargetPassType::MainView);
+                draw.TrackGlobals();
+                draw.SetGeometryPassType(GeometryPassType::Instances);
+                auto& material = sphere.GetOrCreateMaterialOverrides().at(0);
+                material.m_texture = &clearMask;
+                material.m_transparencyType = TransparencyMode::Opaque;
+                material.m_distortedSphere = false;
+                material.ComputeHash();
+                sphere.ComputeTransparencyMask();
+                draw.RenderDistortedSphere(sphere, 0);
+                draw.EndRenderTargetScope();
+                draw.EndRendering();
+                return target.Pixels(device, context);
+            };
+            const auto expected = render(local), actual = render(letterboxed);
+            int maximumError = 0;
+            for (UINT y = 0; y < letterboxed.height; ++y)
+            {
+                for (UINT x = 0; x < letterboxed.width; ++x)
+                {
+                    const auto pixel = actual[y * letterboxed.width + x];
+                    if (x < 40 || x >= 400 || y < 30 || y >= 270)
+                    {
+                        Check((pixel & 0xffffff) == 0, "Letterboxed spheres must leave black borders untouched.");
+                        continue;
+                    }
+                    const auto reference = expected[(y - 30) * local.width + x - 40];
+                    for (int shift : {0,8,16})
+                    {
+                        maximumError = (std::max)(maximumError,
+                            std::abs(int((pixel >> shift) & 255) - int((reference >> shift) & 255)));
+                    }
+                }
+            }
+            Check(maximumError <= 1, "Letterboxed spheres must refract the same scene within one RGB quantization step.");
+        }
         ApplicationUi ui;
         FORCE_WAIT(ui.Initialize());
         Target weaponTarget(device, 360, 240);
@@ -1970,7 +2032,8 @@ namespace
     {
         FlameScene scene;
         FORCE_WAIT(scene.CreateScene());
-        Target target(device, 240, 160);
+        Target target(device, 600, 300);
+        target.viewport = {40,70,240,160,0,1};
         renderer.ReInitialize(target.colorView.Get(), target.depthView.Get(), target.viewport);
         LightSource light(&scene);
         light.SetColor({0,255,255});
@@ -1998,7 +2061,7 @@ namespace
             for (const float distance : {1.f,3.f})
             {
                 light.SetPosition(Vector(0,0,-distance));
-                const auto render = [&](float depth, float bias)
+                const auto render = [&](float depth, float bias, bool localizedDepth = false)
                 {
                     light.SetCoronaDepthBias(bias);
                     visible.m_visibileCoronas.resize(1);
@@ -2006,6 +2069,21 @@ namespace
                     const float black[]{0,0,0,1};
                     context->ClearRenderTargetView(target.colorView.Get(), black);
                     context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, depth, 0);
+                    if (localizedDepth)
+                    {
+                        std::vector<float> depths(target.width * target.height, 1.f);
+                        for (UINT y = 140; y < 160; ++y)
+                        {
+                            for (UINT x = 150; x < 170; ++x) { depths[y * target.width + x] = depth; }
+                        }
+                        D3D11_TEXTURE2D_DESC desc{};
+                        target.depth->GetDesc(&desc);
+                        desc.BindFlags = 0;
+                        D3D11_SUBRESOURCE_DATA data{depths.data(), target.width * static_cast<UINT>(sizeof(float)), 0};
+                        ComPtr<ID3D11Texture2D> source;
+                        CheckHr(device->CreateTexture2D(&desc, &data, &source));
+                        context->CopyResource(target.depth.Get(), source.Get());
+                    }
                     renderer.RenderSceneElements(visible, settings, stats);
                     return target.Pixels(device, context);
                 };
@@ -2020,6 +2098,8 @@ namespace
                     "Per-corona world-depth bias must overcome nearby self-occlusion.");
                 Check(countPixels(render(wallDepth, 0.3f)) == 0,
                     "Biased coronas must remain occluded by walls farther than their bias.");
+                Check(countPixels(render(wallDepth, 0.3f, true)) == 0,
+                    "Letterboxed coronas must sample the actual centered occluder, not depth in the surrounding backbuffer.");
             }
         }
         for (const float invalid : {-1.f, std::numeric_limits<float>::infinity(),
@@ -3293,7 +3373,7 @@ namespace
         ComPtr<ID3D11Buffer> globalsBuffer;
         context->PSGetConstantBuffers(0, 1, &globalsBuffer);
         auto globals = ReadBuffer<float>(device, context, globalsBuffer.Get());
-        Check(globals[globals.size() - 2] == 2.f && globals.back() == 16.f,
+        Check(globals[globals.size() - 6] == 2.f && globals[globals.size() - 5] == 16.f,
             "The default amount 2 and exponent 16 must reach the pixel shader.");
         Check(channel(defaults,128,2) >= channel(off,128,2) + 150,
             "Default amount 2/exponent 16 must produce highlights with the unnormalized squared-albedo mask.");
@@ -3308,7 +3388,7 @@ namespace
         Check(peak >= 80 && peak <= 100 && channel(on,128,0) - channel(off,128,0) >= 25 &&
             std::abs(peak - 3 * (channel(on,128,0) - channel(off,128,0))) <= 3,
             "Dynamic highlights must add a visible, light-colored half-vector lobe on real-facing terrain.");
-        Check(globals[globals.size() - 2] == 1.f && globals.back() == 32.f,
+        Check(globals[globals.size() - 6] == 1.f && globals[globals.size() - 5] == 32.f,
             "The pixel shader must receive the selected global amount and exponent.");
         visible.m_visibileLights[0].ColorAndPadding.w = 0.f;
         Check(render(true) == off, "Disabling a light's specularity must preserve its exact diffuse contribution.");
@@ -3328,7 +3408,7 @@ namespace
         settings.specularAmount = 1.f;
         Check(render(false) == off, "Zeroing the rendering multiplier must restore identical diffuse-only pixels.");
         globals = ReadBuffer<float>(device, context, globalsBuffer.Get());
-        Check(globals[globals.size() - 2] == 0.f && globals.back() == 32.f &&
+        Check(globals[globals.size() - 6] == 0.f && globals[globals.size() - 5] == 32.f &&
             settings.specularAmount == 1.f, "Disabling must upload zero without losing the selected strength.");
         settings.specularAmount = 0.5f;
         const auto half = render(true);
@@ -3602,13 +3682,29 @@ namespace
         Check(submerged.m_visibleWater.size() == 1 &&
             submerged.m_visibleWater[0].m_waterReceiver.size() == 2,
             "Submersion must convert both individual water ranges to refraction without losing either.");
-        const auto renderRange = [&](int drawIndex)
+        const auto renderRange = [&](int drawIndex, Target& output, bool patterned = false)
         {
+            renderer.ReInitialize(output.colorView.Get(), output.depthView.Get(), output.viewport);
             RenderContextDX11 rangeRender(renderer, result, settings, stats);
             rangeRender.BeginRendering();
             rangeRender.BeginRenderTargetScope(RenderTargetPassType::MainView);
-            context->ClearRenderTargetView(target.colorView.Get(), gray);
-            context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+            context->ClearRenderTargetView(output.colorView.Get(), gray);
+            if (patterned)
+            {
+                std::vector<std::uint32_t> background(output.width * output.height, 0xff000000);
+                const UINT ox = static_cast<UINT>(output.viewport.TopLeftX);
+                const UINT oy = static_cast<UINT>(output.viewport.TopLeftY);
+                for (UINT y = 0; y < 240; ++y)
+                {
+                    for (UINT x = 0; x < 360; ++x)
+                    {
+                        background[(oy + y) * output.width + ox + x] =
+                            (32 + x / 2) | ((32 + y / 2) << 8) | 0xff780000;
+                    }
+                }
+                context->UpdateSubresource(output.color.Get(), 0, nullptr, background.data(), output.width * 4, 0);
+            }
+            context->ClearDepthStencilView(output.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
             rangeRender.TrackGlobals();
             rangeRender.BeginWaterRendering();
             rangeRender.PrepareRefraction(true);
@@ -3619,9 +3715,10 @@ namespace
             rangeRender.EndWaterRendering();
             rangeRender.EndRenderTargetScope();
             rangeRender.EndRendering();
-            return target.Pixels(device, context);
+            return output.Pixels(device, context);
         };
-        const auto firstPixels = renderRange(0), secondPixels = renderRange(1), allPixels = renderRange(-1);
+        const auto firstPixels = renderRange(0, target), secondPixels = renderRange(1, target),
+            allPixels = renderRange(-1, target);
         int firstOnly = 0, secondOnly = 0;
         for (std::size_t i = 0; i < allPixels.size(); ++i)
         {
@@ -3634,6 +3731,29 @@ namespace
         }
         Check(firstOnly > 100 && secondOnly > 100,
             "Selecting a water draw range must visibly omit the other triangle rather than redraw the entire model.");
+        Target letterboxed(device, 440, 300);
+        letterboxed.viewport = {40,30,360,240,0,1};
+        const auto localWater = renderRange(-1, target, true), offsetWater = renderRange(-1, letterboxed, true);
+        int maximumError = 0;
+        for (UINT y = 0; y < letterboxed.height; ++y)
+        {
+            for (UINT x = 0; x < letterboxed.width; ++x)
+            {
+                const auto pixel = offsetWater[y * letterboxed.width + x];
+                if (x < 40 || x >= 400 || y < 30 || y >= 270)
+                {
+                    Check((pixel & 0xffffff) == 0, "Letterboxed refraction must not draw into the black borders.");
+                    continue;
+                }
+                const auto reference = localWater[(y - 30) * target.width + x - 40];
+                for (int shift : {0,8,16})
+                {
+                    maximumError = (std::max)(maximumError,
+                        std::abs(int((pixel >> shift) & 255) - int((reference >> shift) & 255)));
+                }
+            }
+        }
+        Check(maximumError <= 1, "Letterboxed water must refract the same local scene within one RGB quantization step.");
         scene.RemoveRenderableInstance(instance);
     }
 
@@ -10368,6 +10488,49 @@ int main(int argc, char* argv[])
         ProfilingStats stats;
         ApplicationUi ui;
         FORCE_WAIT(ui.Initialize());
+        {
+            Target local(device.Get(), 360, 240), letterboxed(device.Get(), 440, 300);
+            letterboxed.viewport = {40,30,360,240,0,1};
+            auto menu = std::make_unique<Desperabis::GameContext>();
+            menu->SetMenuPage(Desperabis::MenuPage::Settings);
+            Camera menuCamera;
+            const auto draw = [&](Target& target)
+            {
+                renderer.ReInitialize(target.colorView.Get(), target.depthView.Get(), target.viewport);
+                const float black[]{0,0,0,1};
+                context->ClearRenderTargetView(target.colorView.Get(), black);
+                VisibilityResult empty;
+                empty.m_mainCamera = &menuCamera;
+                renderer.RenderSceneElements(empty, settings, stats);
+                ui.Draw(menu->GetApplicationPresentation(), renderer, *level, font, *hud, settings, stats,
+                    target.viewport, context.Get(), target.colorView.Get(), target.depthView.Get());
+                return target.Pixels(device.Get(), context.Get());
+            };
+            const auto expected = draw(local), actual = draw(letterboxed);
+            int maxChannelError = 0;
+            for (UINT y = 0; y < letterboxed.height; ++y)
+            {
+                for (UINT x = 0; x < letterboxed.width; ++x)
+                {
+                    const bool inside = x >= 40 && x < 400 && y >= 30 && y < 270;
+                    const auto pixel = actual[y * letterboxed.width + x];
+                    if (!inside)
+                    {
+                        Check((pixel & 0xffffff) == 0, "Letterboxed Settings must leave symmetric black borders.");
+                        continue;
+                    }
+                    const auto reference = expected[(y - 30) * local.width + x - 40];
+                    for (int shift : {0,8,16})
+                    {
+                        maxChannelError = (std::max)(maxChannelError,
+                            std::abs(int((pixel >> shift) & 255) - int((reference >> shift) & 255)));
+                    }
+                }
+            }
+            std::cout << "Letterboxed Settings maximum RGB rounding error: " << maxChannelError << ".\n";
+            Check(maxChannelError <= 1,
+                "Letterboxed Settings must translate every artwork/control pixel, allowing only one RGB quantization step.");
+        }
         CheckMaps(ui, renderer, *level, font, *hud, device.Get(), context.Get(), argc >= 4 ? argv[3] : nullptr);
         Desperabis::GameContext core;
         core.SetMenuPage(Desperabis::MenuPage::Inventory);
@@ -10788,7 +10951,8 @@ int main(int argc, char* argv[])
             }
             for (const auto page : { Desperabis::MenuPage::MainMenu, Desperabis::MenuPage::AlternateMainMenu,
                 Desperabis::MenuPage::ChapterSelection, Desperabis::MenuPage::LoadGame, Desperabis::MenuPage::SaveGame,
-                Desperabis::MenuPage::Settings })
+                Desperabis::MenuPage::Settings, Desperabis::MenuPage::KeyboardLayout,
+                Desperabis::MenuPage::KeyboardSetup, Desperabis::MenuPage::DisplayConfirmation })
             {
                 core.SetMenuPage(page);
                 int backdrops = 0, cursors = 0;
@@ -10800,12 +10964,53 @@ int main(int argc, char* argv[])
                         bitmap->layout == Desperabis::UiBitmapLayout::Stretch;
                     cursors += bitmap->source == Desperabis::UiBitmapSource::MenuCursor;
                 }
-                Check(backdrops == 1 && cursors == (page == Desperabis::MenuPage::Settings ? 0 : 1),
+                const bool keyboardOrConfirmation = page == Desperabis::MenuPage::KeyboardLayout ||
+                    page == Desperabis::MenuPage::KeyboardSetup || page == Desperabis::MenuPage::DisplayConfirmation;
+                Check(backdrops == 1 && cursors == (keyboardOrConfirmation ? 0 : 1),
                     "Every menu-family page must use the native background and the selectable lists must have a sword.");
                 auto background = core.GetApplicationPresentation();
                 background.menuContentOpacity = 0;
                 Check(drawRecipe(background) == backgroundPixels,
                     "All crypt-menu pages must retain the identical full-width backdrop when their foreground is faded out.");
+                for (const auto locale : {"en-us", "de-de"})
+                {
+                    if (page != Desperabis::MenuPage::Settings && !keyboardOrConfirmation) { continue; }
+                    Desperabis::LoadStringResourcesJson(catalog, locale);
+                    const auto recipe = core.GetApplicationPresentation();
+                    for (const auto& command : recipe.commands)
+                    {
+                        const auto* text = std::get_if<Desperabis::UiText>(&command);
+                        if (!text) { continue; }
+                        const auto mesh = font.CreateGlyphMesh(text->text, {255,255,255,255});
+                        const float width = mesh->GetExtent().x * text->scale;
+                        const float left = text->x - (text->alignment == Desperabis::UiTextAlignment::Right ? width :
+                            text->alignment == Desperabis::UiTextAlignment::Center ? width * 0.5f : 0.f);
+                        Check(left >= 0 && left + width <= 360 && text->y + mesh->GetExtent().y * text->scale <= 240,
+                            "Settings, keyboard and confirmation text must remain inside the native canvas.");
+                        if (page == Desperabis::MenuPage::Settings && text->x == 60)
+                        {
+                            Check(left + width <= 226, "Settings labels must not overlap their right-hand values/sliders.");
+                        }
+                    }
+                    Check(drawRecipe(recipe) != backgroundPixels,
+                        "Settings and keyboard screens must contribute actual native-font/control pixels.");
+                    if (page == Desperabis::MenuPage::Settings)
+                    {
+                        auto changed = recipe;
+                        for (auto& command : changed.commands)
+                        {
+                            if (auto* text = std::get_if<Desperabis::UiText>(&command); text && text->text == "\"")
+                            {
+                                text->x -= 36;
+                            }
+                        }
+                        const auto full = drawRecipe(recipe), half = drawRecipe(changed);
+                        int moved = 0;
+                        for (std::size_t pixel = 0; pixel < full.size(); ++pixel) { moved += full[pixel] != half[pixel]; }
+                        Check(moved > 0, "Moving the original ornamental slider thumb must change real GPU pixels.");
+                    }
+                }
+                Desperabis::LoadStringResourcesJson(catalog);
             }
             if (argc >= 5 && size.first == 360)
             {

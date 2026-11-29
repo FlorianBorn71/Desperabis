@@ -80,6 +80,48 @@ chunking, multiple flashes and cleanup.
 Both standalone project and solution builds write to the repository's `Bin` folder:
 Release uses `Bin`, and Debug uses `Bin\Debug`.
 
+## Settings and keyboard layout
+
+The core owns Settings, Show Keyboard Layout, sequential keyboard setup and
+display confirmation. Up/Down selects a row; Left/Right adjusts values; Enter
+opens actions; Escape or Back applies and saves. The two ornamental volume
+sliders preview immediately in independent XAudio2 effects and ambient/music
+mixers. User gains multiply native positional volume, indoor attenuation and
+screen fades; changing a slider does not restart playing voices. Underwater
+ambience belongs to the ambient/music mixer.
+
+Resolution presets are 960x640, 1440x960 and 1920x1280 (the game's native 3:2
+canvas ratio). Display changes happen only when leaving Settings. Borderless
+fullscreen uses the current monitor without changing its desktop mode: the
+selected game resolution is letterboxed inside a monitor-aspect backbuffer,
+then scaled to the screen. DX11 text meshes use target-pixel coordinates,
+converted to viewport-local positions so letterbox offsets are applied once.
+Framebuffer effects copy only the game viewport; water and refractive spheres
+sample that local image, while coronas sample depth at full-backbuffer coordinates.
+Windowed mode uses the selected client size.
+Enter confirms the new display; Escape or a 15-second timeout restores the
+previous mode. The timeout continues while unfocused or minimized. Restore
+Defaults resets the editable display, volumes and bindings.
+
+Keyboard setup reveals each next action only after receiving a fresh key
+press, in the original layout order. Duplicate keys and reserved Escape,
+Tab, F1/F2/F5/F6, and weapon keys 1..9 are rejected. Escape discards the whole
+incomplete layout; a complete layout is applied/saved when leaving Settings.
+Defaults are arrows for movement/turning, Left/Right Shift for strafing,
+Page Down for crouch, Page Up for jump, Home/End for looking, Delete for
+straight ahead, Space for attack, Enter for interaction, and H for swapping
+hand slots. Left mouse also attacks. The fixed UI keys remain available
+regardless of gameplay bindings. Debug F/N shortcuts yield to assigned keys.
+
+`settings.json` lives directly beside the executable, separately for Debug
+and Release. Version 1 stores a resolution index (0..2), fullscreen flag,
+independent volume percentages (0..100), and all fourteen action-key IDs.
+Key IDs match Win32 virtual keys, including distinct left/right modifiers.
+Missing files use defaults; malformed, out-of-range, duplicate or reserved
+bindings reject the whole file with an explicit warning and use defaults.
+Writes use a process-specific temporary file and atomic replacement; failures
+remain visible in Settings rather than claiming a successful save.
+
 ## Polygon normal generation
 
 Normals are baked during geometry conversion, using a single normal vertex

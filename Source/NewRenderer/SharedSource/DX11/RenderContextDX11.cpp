@@ -159,7 +159,9 @@ void RenderContextDX11::RenderTextMeshes(const std::vector<const TextMeshInstanc
 
             m_rendererDX11.m_textShader.UpdateConstants(m_d3dContext.Get(),
                 static_cast<float>(renderTarget->m_width), static_cast<float>(renderTarget->m_height),
-                instance->GetPosition(), instance->GetTintColor(), instance->GetScale(), batch.m_useTextureColor);
+                {instance->GetPosition().x - renderTarget->m_viewport.TopLeftX,
+                 instance->GetPosition().y - renderTarget->m_viewport.TopLeftY},
+                instance->GetTintColor(), instance->GetScale(), batch.m_useTextureColor);
             m_d3dContext->PSSetShaderResources(0, 1, nativeTexture->m_nativeTexView.GetAddressOf());
             const UINT stride = sizeof(TextVertex);
             const UINT offset = 0;
@@ -248,6 +250,10 @@ void RenderContextDX11::TrackGlobals()
     float fRTWidth = (float)renderTarget->m_width;
     float fRTHeight = (float)renderTarget->m_height;
     globals.renderTargetSize = { fRTWidth, fRTHeight, 1.f / fRTWidth, 1.f / fRTHeight };
+    D3D11_TEXTURE2D_DESC textureDesc{};
+    renderTarget->m_renderTargetTexture->GetDesc(&textureDesc);
+    globals.viewportOriginAndTextureInvSize = { renderTarget->m_viewport.TopLeftX,
+        renderTarget->m_viewport.TopLeftY, 1.f / textureDesc.Width, 1.f / textureDesc.Height };
     float fogFalloff = m_elements.m_fogFalloff;
     globals.fogParameter = { m_elements.m_fogColor.x, m_elements.m_fogColor.y, m_elements.m_fogColor.z,  fogFalloff };
     globals.fogDistanceOffset = 0.f;

@@ -15,7 +15,7 @@ float4 ps_main_distorted_sphere(PixelShaderInput input) : SV_TARGET
 
     // The sphere contains an inverted image of the whole scene, not a local lens.
     float radialStretch = rsqrt(max(1.0 - radiusSquared, 0.01));
-    float2 screenUV = input.position.xy * RenderTargetSize.zw;
+    float2 screenUV = (input.position.xy - ViewportOriginAndTextureInvSize.xy) * RenderTargetSize.zw;
     float2 sampleUV = clamp(0.5 - local * radialStretch * 0.5,
         RenderTargetSize.zw * 0.5, 1.0 - RenderTargetSize.zw * 0.5);
     float3 background = sceneColor.Sample(samplerRT, screenUV).rgb;

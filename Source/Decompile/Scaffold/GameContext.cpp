@@ -1423,6 +1423,20 @@ namespace Desperabis
     void GameContext::CommitMenuPage(MenuPage page)
     {
         if (page == menuPage) { return; }
+        const bool alreadyInSettings = menuPage == MenuPage::Settings || menuPage == MenuPage::KeyboardLayout ||
+            menuPage == MenuPage::KeyboardSetup || menuPage == MenuPage::DisplayConfirmation;
+        if (page == MenuPage::Settings && !alreadyInSettings)
+        {
+            settingsDraft = settings;
+            settingsFocus = 0;
+            settingsError.clear();
+        }
+        if (page == MenuPage::KeyboardSetup)
+        {
+            pendingKeyboard.fill(0);
+            keyboardSetupIndex = 0;
+            settingsError.clear();
+        }
         menuPage = page;
         RefreshScreenAudio();
         RefreshUnderwaterPresentation();

@@ -570,7 +570,12 @@ void RendererDX11::CopyFrameBuffer()
 {
     RenderTargetDX11* mainRT = GetRenderTarget<RenderTargetDX11>(RenderTargetPassType::MainView);
     assert(m_frameBufferCopy.m_nativeTex != nullptr && mainRT != nullptr && mainRT->m_renderTargetTexture != nullptr);
-    m_d3dContext->CopyResource(m_frameBufferCopy.m_nativeTex.Get(), mainRT->m_renderTargetTexture.Get());
+    const UINT x = static_cast<UINT>(mainRT->m_viewport.TopLeftX);
+    const UINT y = static_cast<UINT>(mainRT->m_viewport.TopLeftY);
+    const D3D11_BOX region{x, y, 0, x + static_cast<UINT>(mainRT->m_width),
+        y + static_cast<UINT>(mainRT->m_height), 1};
+    m_d3dContext->CopySubresourceRegion(m_frameBufferCopy.m_nativeTex.Get(), 0, 0, 0, 0,
+        mainRT->m_renderTargetTexture.Get(), 0, &region);
 }
 
 #endif

@@ -17,6 +17,8 @@ add_library(behavior-recovery STATIC
     Scaffold/GameRuntime.h
     Scaffold/ApplicationFlow.h
     Scaffold/ApplicationFlow.cpp
+    Scaffold/GameSettings.cpp
+    Scaffold/GameSettings.h
     Scaffold/Cutscene.cpp
     Scaffold/StoryBook.cpp
     Scaffold/StringResources.cpp
