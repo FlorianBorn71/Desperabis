@@ -884,23 +884,24 @@ The modern renderer carries the priority as a per-render-vertex
 `SortingDepthOffset`, preserving it across batching, vertex splits and morph
 position lookup. Priority zero stays at geometric depth; each priority step
 adds `25 * model.m_sortingDepthBiasScale * DespToFloat` toward the camera.
-The model scale defaults to **0.002**, deliberately limiting ordinary geometry
-to **0.05 DOS world units per priority step**, still enough to separate
-coplanar surfaces without substantially displacing nearby geometry. Using the full native strength
+The model scale defaults to **0.00002**, deliberately limiting ordinary geometry
+to an epsilon of **0.0005 DOS world units per priority step** (0.0075 at priority 15).
+The previous 0.002 default was still too strong for interiors such as windmills.
+Using the full native strength
 globally (and an earlier experimental 1.5 multiplier) made geometry show
 through unrelated walls, including neighboring rooms. Native painter keys
 only affected within-model ordering, so their magnitude is not a suitable
 global depth-buffer displacement for every model.
 
-The per-model overrides in `ModelAnim::Read` are applied before conversion
+The model and primitive overrides in `ModelAnim::Read` are applied before conversion
 and GPU upload, using the logical asset filename carried by `AssetStream`
 in both Debug and Release. Animation/frame numbers below are one-based:
 
 | Asset | Animation | Frames | Scale | DOS units per priority step |
 |---|---|---|---|---|
-| Default | Any | Any | 0.002 | 0.05 |
-| `VEKT20.3DA` (smaller windmill bodies) | 1 | 1..4 only | 0.5 | 12.5 |
-| `VEKT20.3DA` (larger windmill bodies) | 3 | All five | 2.0 | 50 |
+| Default | Any | Any | 0.00002 | 0.0005 |
+| `VEKT20.3DA` (small door/cutout primitives 28..32/34, zero-based) | 1 | 3 only | 0.5 | 12.5 |
+| `VEKT20.3DA` (large door/cutout primitives 21..26, zero-based) | 3 | 4 only | 2.0 | 50 |
 | `VEKT60.3DA` (knothole) | 3 | 2 only | 1.0 | 25 |
 | `VEKT68.3DA` (witch head) | 1 | All head poses | 0.02 | 0.5 |
 | `VEKT66.3DA` (exploding machine housing/wreck) | 3 | 1, 2, 4 | 0 | 0 |
@@ -915,21 +916,25 @@ zero primitive and material offsets. These offsets are assigned after model
 conversion, using the same profile table, and survive level-texture/pose updates.
 
 Other models in those same banks retain the low default; notably the
-`VEKT63.3DA` well uses 0.05-unit steps, with a maximum offset of 0.2 DOS
+`VEKT63.3DA` well uses 0.0005-unit steps, with a maximum offset of 0.002 DOS
 units at its authored priority 4. Set a model's scale before conversion
 to tune it; zero disables its primitive bias, and negative/nonfinite scales
-are rejected. The separate priority-zero knothole backing keeps its local
+are rejected. `m_primitiveDepthBiases` can override individual original primitive
+indices; invalid indices and negative/nonfinite scales are rejected. The separate priority-zero knothole backing keeps its local
 presentation fix.
 The witch-head-only profile retains enough separation for its recessed mouth;
 the subtler global default alone leaves it mostly occluded. Other animations
 in the witch bank retain the ordinary default.
 Level 24 contains **19 smaller-windmill tiles** using animation 1 and
-**16 larger-windmill tiles** using animation 3. An earlier profile covered
-only animation 3, leaving most swamp windmills, including their recessed
-priority-2 door in animation 1/frame 3, at the tiny default bias.
+**16 larger-windmill tiles** using animation 3. All body walls now use the
+ordinary epsilon: whole-model overrides incorrectly pulled interior walls
+through sack billboards. Only each recessed door, handle and four adjacent
+cutout faces (jambs, sill and lintel) retain the strong bias.
+Small door backing/cutout/handle offsets are 25/25/37.5 DOS units; large
+door backing/cutout/handle offsets are 200/200/250. The original small door references
+vertices 33..36, with handle vertices 37..38; the large backing references
+36/37/34/35, with handle vertices 38..39 (one-based).
 Animation 1/frame 5 is not one of those body tiles and remains at default.
-The smaller bodies use one quarter of the larger windmills' bias: applying
-the same 50-unit steps to them exposed windows on the far side of the building.
 
 The initial implementation incorrectly used `DespVertToFloat` to convert
 native units. The current attenuation is deliberate and independently
@@ -963,9 +968,9 @@ against other objects.
 WARP regressions verify actual GPU depth values for priorities 1/7/13/15,
 a 0.02-DOS-unit separation, a one-unit recess that must stay hidden
 at default priority 1, and a two-unit wall that must still hide default
-priority 15. Explicit windmill scale-two overrides reveal a thirty-unit recess, while
+priority 15. Explicit scale-two overrides reveal a thirty-unit recess, while
 zero and invalid scales are also tested. GPU-buffer checks cover every
-windmill body variant, the knothole, the well's 0.2-unit maximum, and isolation
+windmill body variant, door-only strong offsets, the knothole, the well's 0.002-unit maximum, and isolation
 from other models in the same banks. Tests cover
 both windmill families in the original level-24 floor map and render its actual
 smaller-windmill door at two authored rotations and two viewing distances,

@@ -810,6 +810,9 @@ void Level::CreateSkyGeometry()
         float repeatU = floorf(baseRepetitions * (float)skyTexture->m_width / (float)skyline->m_width);
         float relHeight = baseRepetitions / repeatU; // (float)skyline->m_height / (float)skyTexture->m_height;
 		CreateSkyCylinderMesh(m_skyRenderable->m_drawCalls, context, conversion, skyline, repeatU, relHeight, skyTint, TransparencyMode::SkyOpaque);
+        auto& skylineMaterial = m_skyRenderable->m_drawCalls.back().m_material;
+        skylineMaterial.m_useAlphaTest = true;
+        skylineMaterial.ComputeHash();
     }
     
     m_skyRenderable->m_runtime = Renderer::Instance().CreateModelBuffers(conversion);

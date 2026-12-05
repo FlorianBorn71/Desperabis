@@ -15,15 +15,31 @@ fade-in always takes the normal 0.15 seconds, including after death and the fina
 Environmental ambience waits until gameplay, not its preceding book text.
 The opening Part-1 book/castle uses MUSIC20; the main menu after the museum uses
 MUSIC14 once. Cutscene/death transitions fade ambient/music with the picture,
-while quick inventory/menu navigation leaves the current track running.
-Player-light positioning remains live during frozen fade-in frames so world
-geometry is already illuminated before gameplay resumes.
+while inventory navigation leaves the current track running. An active game's
+main menu and its submenus pause the ambient/music voice without discarding
+its buffer; gameplay resumes from the same playback position.
+Incoming gameplay executes one native tick while the screen is still fully
+black; the host synchronizes objects, updates the scene/camera and renders
+that frame before fade-in progresses. Gameplay, including automatic slope
+movement and cutscenes, continues throughout fade-in. Transition input stays
+consumed, and loading stalls are not replayed as warm-up time.
 World rendering uses the existing grid/island visibility collector: only the
 current camera/player island is shown, including after teleporting. Disconnected
 outdoor islands are hidden too. Static geometry retains its authored island
 assignment when added to a scene or when its bounds are refreshed; moving objects
 and lights continue to derive theirs from their current positions. Shared sky
-geometry remains visible, and the existing outside-grid fallback is unchanged.
+geometry remains visible. Objects wholly outside the grid remain eligible for
+rendering, subject to normal frustum culling, so the approaching meteor is not
+hidden until it enters the map.
+Every empty cell bordering a single island inherits that island, including
+corners around small staircases; ambiguous gaps between islands remain unassigned.
+The tile visibility pass includes the complete current island and its boundary
+cells, rather than directional traversal. Island-zero geometry retains neutral
+visibility; other assigned islands stay hidden. Windmill body walls use the
+ordinary tiny depth epsilon; only their recessed door, handle and adjacent cutout primitives
+retain the strong bias.
+Forest skyline cylinders alpha-test palette-index-zero cutouts so the background
+sky is visible between distant trees; the background sky remains opaque.
 The shared DX11 renderer's `SetVignette(texture, tint)` and final
 `RenderVignette(stats)` pass multiply the complete framebuffer; null texture
 selects white, and white tint skips the pass entirely.
@@ -260,6 +276,8 @@ in `GameAppContext::GetWorldRenderSettings`.
 Underwater, the existing bottom health strip becomes two half-height rows:
 blue/white oxygen above health, using exactly the old total screen area. Outside
 water, health keeps its previous full height. HUD colors are not tinted.
+Page and cutscene transitions refresh the vital meters even when health and
+oxygen are unchanged, restoring the strip after returning from inventory.
 The original underwater sound (effect 58/sample 58) loops on its own XAudio2
 voice; it does not replace level ambient sound or occupy an effect channel.
 Pause, menus, sound disable, death and loading stop that loop.
@@ -272,6 +290,15 @@ wide/portrait coverage, oxygen/health layout and underside refraction pixels.
 Native bubbles use the original model/animation bank; no new artwork is added.
 The separately deferred localized underwater brightness behavior 104 remains
 unimplemented. See [native recovery](../../Decompile/BehaviorRecovery.md#underwater-oxygen-audio-and-bubbles).
+
+Level-19 graveyard digging keeps the four morphing holes at geometric depth.
+Only their ten buried contents use a small, renderer-only 10-DOS-unit material
+offset against the uncut terrain. Native reveal timing, collision and saved
+positions are unchanged. The deeper key (slot 86) receives a 20-DOS-unit
+visual lift of its origin to the hole's surface, just 3 DOS units above ground,
+not aligning its bounding box above ground. It retains the normal 10-unit
+depth offset. The correction is guarded by the original
+level, slots and model poses, and remains after the native behaviors clear.
 
 ## CPU profiling
 

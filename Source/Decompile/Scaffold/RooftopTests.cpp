@@ -117,6 +117,34 @@ namespace
         }
     }
 
+    void TestPolePlacement(const std::filesystem::path& assets)
+    {
+        Host host(assets);
+        const auto pole = host.worldObjects[37];
+        host.Keep({33});
+        host.inventory[0] = pole;
+        host.weaponHand = 1;
+        host.selectedWeapon = WeaponType::TrapOrPole;
+        host.weaponAmounts[6] = 100;
+        host.weaponReady = true;
+        host.weaponAnimationSpeed = 0;
+        host.StandAt(host.worldObjects[33], 500);
+        const auto created = host.created;
+        Check(host.AttackWithSelectedWeapon() == WeaponActionStatus::NoEffect &&
+            host.inventory[0].health == pole.health && host.weaponAmounts[6] == 100 &&
+            host.weaponReady && host.weaponAnimationSpeed == 0 && host.created == created,
+            "The rooftop pole must not be dropped or spend resources away from its socket.");
+        host.StandAt(host.worldObjects[33]);
+        Check(host.AttackWithSelectedWeapon() == WeaponActionStatus::Applied &&
+            host.inventory[0].health == 0, "The rooftop pole must still be placeable at its socket.");
+        auto placed = std::find_if(host.worldObjects.begin() + 2, host.worldObjects.end(),
+            [](const auto& object) { return object.health > 0 && object.behavior == BehaviorType::MetalPole; });
+        Check(placed != host.worldObjects.end(), "Successful pole placement must create its world object.");
+        Function_MetalPole(*placed, host);
+        Check(placed->health == 0 && host.worldObjects[33].collisionType == CollisionType::Switch,
+            "Placing the held rooftop pole must consume it and enable the original lever.");
+    }
+
     void TestRooftopSequence(const std::filesystem::path& assets)
     {
         Host host(assets);
@@ -210,6 +238,7 @@ int main(int argc, char** argv)
         if (argc != 2) { throw std::invalid_argument("Expected original asset root."); }
         const std::filesystem::path assets = argv[1];
         TestContainers(assets);
+        TestPolePlacement(assets);
         TestRooftopSequence(assets);
         TestBlastBoundary(assets);
         std::cout << "PASS: original rooftop containers/rewards, pole-switch countdown, strike/blast, save continuation and damage boundary.\n";

@@ -262,6 +262,13 @@ void AudioPlayer::StopAmbientPlayback()
     m_ambientVoice.reset();
 }
 
+void AudioPlayer::SetAmbientPaused(bool paused)
+{
+    if (!m_ambientVoice) { return; }
+    CheckAudioResult(paused ? m_ambientVoice->Stop() : m_ambientVoice->Start(),
+        paused ? "Ambient pause" : "Ambient resume");
+}
+
 void AudioPlayer::SetAmbientIndoor(bool indoors)
 {
     if (m_ambientVoice) { ConfigureAmbientEnvironment(*m_ambientVoice, indoors, m_ambientGain); }

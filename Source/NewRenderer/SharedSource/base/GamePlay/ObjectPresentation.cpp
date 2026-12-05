@@ -167,30 +167,38 @@ namespace
         std::shared_ptr<LightSource> m_light;
     };
 
-    class KnotholeDepthContext final : public ObjectPresentationContext
+    class ObjectDepthContext final : public ObjectPresentationContext
     {
     public:
-        explicit KnotholeDepthContext(bool key) : m_key(key) {}
+        ObjectDepthContext(int model, int animation, int frame, float offsetDos, float heightOffsetDos = 0.f)
+            : m_model(model), m_animation(animation), m_frame(frame), m_offset(offsetDos * DespToFloat),
+            m_heightOffset(heightOffsetDos * DespToFloat) {}
         bool Matches(const RawGameObject& object) const override
         {
             const GamePlay::PropertyAccessorBase properties(object);
-            return properties.GetModelId() == (m_key ? 39 : 32) &&
-                properties.GetModelAnim() == (m_key ? 0 : 2) &&
-                properties.GetModelFrame() == (m_key ? 0 : 1);
+            return properties.GetModelId() == m_model &&
+                properties.GetModelAnim() == m_animation && properties.GetModelFrame() == m_frame;
         }
-        void Update(const RawGameObject&, RenderableInstance* instance) override
+        void Update(const RawGameObject& object, RenderableInstance* instance) override
         {
             if (!instance || !instance->GetRenderable()) { return; }
+            if (m_heightOffset != 0.f)
+            {
+                const auto position = GamePlay::PropertyAccessorBase(object).GetPosition();
+                auto transform = instance->GetTransform();
+                transform.SetTranslation(Vector(position.GetX(), position.GetY() + m_heightOffset, position.GetZ()));
+                instance->SetTransformAndUpdate(transform);
+            }
             for (auto& material : instance->GetOrCreateMaterialOverrides())
             {
-                // The backing has priority zero; pull the recess and its key ahead of the uncut trunk together.
-                material.m_depthOffset = 25.f * DespToFloat;
+                material.m_depthOffset = m_offset;
                 material.ComputeHash();
             }
         }
         void Remove(Scene&) override {}
     private:
-        bool m_key;
+        int m_model, m_animation, m_frame;
+        float m_offset, m_heightOffset;
     };
 
     class SparkCorona final : public LightSource
@@ -378,11 +386,37 @@ std::shared_ptr<ObjectPresentationContext> GamePlay::CreateObjectPresentation(
     if (properties.GetHealth() <= 0) { return {}; }
     if (levelIndex == 30 && (slot == 19 || slot == 20))
     {
-        auto context = std::make_shared<KnotholeDepthContext>(slot == 19);
+        const bool key = slot == 19;
+        auto context = std::make_shared<ObjectDepthContext>(key ? 39 : 32, key ? 0 : 2, key ? 0 : 1, 25.f);
         if (context->Matches(object))
         {
             context->Update(object, instance);
             return context;
+        }
+    }
+    if (levelIndex == 19)
+    {
+        static constexpr struct
+        {
+            int slot, model, animation, frame;
+            float offsetDos = 10.f;
+            float heightOffsetDos = 0.f;
+        } diggingObjects[]{
+            {69,35,0,1}, {70,35,0,0}, {78,35,0,1}, {79,35,0,1},
+            {80,35,0,1}, {81,35,0,2}, {86,39,0,0,10.f,20.f}, {88,39,0,0},
+            {93,1,2,1}, {94,1,0,2}
+        };
+        for (const auto& entry : diggingObjects)
+        {
+            if (slot != entry.slot) { continue; }
+            auto context = std::make_shared<ObjectDepthContext>(entry.model, entry.animation, entry.frame,
+                entry.offsetDos, entry.heightOffsetDos);
+            if (context->Matches(object))
+            {
+                context->Update(object, instance);
+                return context;
+            }
+            break;
         }
     }
     if (properties.GetCollisionType() == CollisionType::FountainWater)

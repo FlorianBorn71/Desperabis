@@ -55,6 +55,7 @@ namespace
         }
         void StartAmbientPlayback() override { ++starts; }
         void StopAmbientPlayback() override { ++stops; }
+        void SetAmbientPaused(bool) override {}
         void SetAmbientGain(float value) override { gain = value; }
         std::size_t GetSampleLength(std::uint8_t) const override { return 64; }
         void BeginAmbientLoopCreation(std::size_t) override {}

@@ -335,6 +335,20 @@ public:
         Check(state.BuffersQueued == 1 && state.SamplesPlayed > 1024,
             "Ambient must keep looping beyond its first logical-length buffer.");
         auto* ambientVoice = audio.m_ambientVoice.get();
+        audio.SetAmbientPaused(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        ambientVoice->GetState(&state);
+        const auto pausedSamples = state.SamplesPlayed;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        ambientVoice->GetState(&state);
+        Check(state.SamplesPlayed == pausedSamples && state.BuffersQueued == 1 &&
+            audio.m_ambientVoice.get() == ambientVoice,
+            "Pausing must retain the loop buffer and voice without advancing its playback position.");
+        audio.SetAmbientPaused(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        ambientVoice->GetState(&state);
+        Check(state.SamplesPlayed > pausedSamples && audio.m_ambientVoice.get() == ambientVoice,
+            "Resuming must continue the same ambient voice instead of restarting it.");
         const auto played = state.SamplesPlayed;
         audio.PlaySample(0, 4, 64);
         audio.SetAmbientIndoor(true);
@@ -424,6 +438,13 @@ public:
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
         audio.m_ambientVoice->GetState(&state);
         Check(state.BuffersQueued == 0, "Non-looping music must finish without restarting.");
+        const auto completedSamples = state.SamplesPlayed;
+        audio.SetAmbientPaused(true);
+        audio.SetAmbientPaused(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        audio.m_ambientVoice->GetState(&state);
+        Check(state.BuffersQueued == 0 && state.SamplesPlayed == completedSamples,
+            "Resuming a completed music track must not replay it.");
         audio.BeginAmbientLoopCreation(2048);
         audio.CopyAmbient(1, 0);
         audio.EndAmbientLoopCreation(1024);

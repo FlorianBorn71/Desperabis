@@ -20,5 +20,11 @@ public:
     int m_numUnsupportedPrimitives = 0;
     NormalGenerationSettings m_normalGeneration;
     // Applied during geometry conversion, before GPU buffers are created.
-    float m_sortingDepthBiasScale = 0.002f;
+    float m_sortingDepthBiasScale = 0.00002f;
+    struct PrimitiveDepthBias
+    {
+        int primitive;
+        float scale;
+    };
+    std::vector<PrimitiveDepthBias> m_primitiveDepthBiases;
 };

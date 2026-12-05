@@ -45,6 +45,7 @@ namespace
         int stops = 0;
         bool failMix = false;
         std::vector<bool> indoorChanges;
+        std::vector<bool> pauses;
 
         std::uint16_t GetSampleCount() const override { return 129; }
         bool IsChannelPlaying(std::size_t) const override { return false; }
@@ -75,6 +76,7 @@ namespace
             ++starts;
         }
         void StopAmbientPlayback() override { ++stops; }
+        void SetAmbientPaused(bool value) override { pauses.push_back(value); }
         void SetAmbientIndoor(bool indoors) override { indoorChanges.push_back(indoors); }
         void SetAmbientGain(float) override {}
     };
@@ -230,6 +232,18 @@ namespace
         audio.failMix = false;
         core.StartLevel(25);
         Check(audio.starts == count + 1, "Ambient level load must recover after a failed creation pass.");
+        const auto copies = audio.copies.size(), mixes = audio.mixes.size();
+        core.SetMenuPage(MenuPage::MainMenu);
+        core.SetMenuPage(MenuPage::Settings);
+        Check(audio.pauses == std::vector<bool>{true} && audio.starts == count + 1 &&
+            audio.stops == count && audio.copies.size() == copies && audio.mixes.size() == mixes,
+            "Pause menus must suspend ambience once without stopping or regenerating its loop.");
+        core.SetMenuPage(MenuPage::Gameplay);
+        Check(audio.pauses == std::vector<bool>({true,false}) && audio.starts == count + 1,
+            "Resuming gameplay must unpause the existing ambient voice without starting a fresh loop.");
+        core.SetMenuPage(MenuPage::Inventory);
+        core.SetMenuPage(MenuPage::Gameplay);
+        Check(audio.pauses.size() == 2, "Inventory must retain the existing ambient playback policy.");
         core.deferLoad = true;
         const auto request = core.StartLevel(25);
         Check(audio.starts == count + 1 && audio.stops == count + 1 &&

@@ -546,7 +546,40 @@ namespace
         next.UpdateApplication(0.3, loadingInput);
         Check(next.GetMenuPage() == MenuPage::Gameplay && next.GetApplicationPresentation().screenTint.r == 0,
             "Book-to-level transitions must reveal gameplay only at black.");
+        const auto warm = next.UpdateApplication(0, loadingInput);
+        Check(warm.tick && warm.tick->status == GameTickStatus::Advanced &&
+            warm.timing.frameTicks == 1 && warm.timing.behaviorTicks == 1 &&
+            warm.worldDeltaSeconds == 1.0 / 33 &&
+            next.GetApplicationPresentation().screenTint.r == 0 && next.levelElapsedTicks == 1,
+            "Incoming gameplay must execute a native tick while still fully black, before its first visible render.");
+        Check(!next.UpdateApplication(0, loadingInput).tick && next.levelElapsedTicks == 1,
+            "Zero-time updates must not execute extra warm-up ticks.");
+        const auto fading = next.UpdateApplication(0.3, loadingInput);
+        Check(fading.tick && fading.tick->status == GameTickStatus::Advanced &&
+            fading.worldDeltaSeconds == 0.3 && next.levelElapsedTicks == 10 &&
+            next.GetApplicationPresentation().screenTint.r > 0 &&
+            next.GetApplicationPresentation().screenTint.r < 255,
+            "Gameplay and renderer time must advance throughout incoming fades.");
+        const auto finished = next.UpdateApplication(0.3, loadingInput);
+        Check(finished.tick && finished.worldDeltaSeconds == 0.3 && next.levelElapsedTicks == 20 &&
+            next.GetApplicationPresentation().screenTint.r == 255,
+            "The final fade-in frame must simulate and retain fractional native ticks.");
+
+        next.SetMenuPage(MenuPage::Inventory);
+        next.UpdateApplication(0.15, loadingInput);
+        next.UpdateApplication(0.15, loadingInput);
+        next.SetMenuPage(MenuPage::Gameplay);
+        next.UpdateApplication(0.15, loadingInput);
+        next.UpdateApplication(0, loadingInput);
+        const auto beforeDeferredEnd = next.requests.size();
+        next.EndLevel(false, false);
+        next.UpdateApplication(0.15, loadingInput);
+        Check(next.requests.size() == beforeDeferredEnd && next.GetMenuPage() == MenuPage::Gameplay,
+            "A level ending during fade-in must wait for the incoming fade to finish.");
         next.UpdateApplication(0.6, loadingInput);
+        Check(next.requests.size() == beforeDeferredEnd + 1 &&
+            next.GetRuntimeState() == GameRuntimeState::Loading,
+            "Gameplay-triggered screen changes during fade-in must be deferred, not discarded.");
 
         Host failed;
         Input failedInput;

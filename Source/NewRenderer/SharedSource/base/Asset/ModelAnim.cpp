@@ -23,6 +23,7 @@ void ModelAnim::Read(AssetStream& s)
         int animation, frame; // One-based; frame zero selects the whole animation.
         float scale;
         float depthOffsetDos = 0.f;
+        int primitive = -1;
     } depthBiasOverrides[]{
         {L"VEKT\\VEKT6.3DA", 1, 0, 0.f}, // Architectural floor/wall tiles, including both caves.
         {L"VEKT\\VEKT6.3DA", 2, 0, 0.f},
@@ -32,11 +33,18 @@ void ModelAnim::Read(AssetStream& s)
         {L"VEKT\\VEKT6.3DA", 6, 0, 0.f},
         {L"VEKT\\VEKT9.3DA", 3, 3, 0.f}, // Additional cave floor/ceiling tiles; other props retain their bias.
         {L"VEKT\\VEKT9.3DA", 3, 4, 0.f},
-        {L"VEKT\\VEKT20.3DA", 1, 1, 0.5f}, // Smaller windmill body variants.
-        {L"VEKT\\VEKT20.3DA", 1, 2, 0.5f},
-        {L"VEKT\\VEKT20.3DA", 1, 3, 0.5f},
-        {L"VEKT\\VEKT20.3DA", 1, 4, 0.5f},
-        {L"VEKT\\VEKT20.3DA", 3, 0, 2.f}, // Windmill body variants.
+        {L"VEKT\\VEKT20.3DA", 1, 3, 0.5f, 0.f, 31}, // Recessed small windmill door only.
+        {L"VEKT\\VEKT20.3DA", 1, 3, 0.5f, 0.f, 34}, // Door handle stays above its backing.
+        {L"VEKT\\VEKT20.3DA", 1, 3, 0.5f, 0.f, 28}, // Door-cutout jambs, sill and lintel.
+        {L"VEKT\\VEKT20.3DA", 1, 3, 0.5f, 0.f, 29},
+        {L"VEKT\\VEKT20.3DA", 1, 3, 0.5f, 0.f, 30},
+        {L"VEKT\\VEKT20.3DA", 1, 3, 0.5f, 0.f, 32},
+        {L"VEKT\\VEKT20.3DA", 3, 4, 2.f, 0.f, 25}, // Recessed large windmill door only.
+        {L"VEKT\\VEKT20.3DA", 3, 4, 2.f, 0.f, 26},
+        {L"VEKT\\VEKT20.3DA", 3, 4, 2.f, 0.f, 21},
+        {L"VEKT\\VEKT20.3DA", 3, 4, 2.f, 0.f, 22},
+        {L"VEKT\\VEKT20.3DA", 3, 4, 2.f, 0.f, 23},
+        {L"VEKT\\VEKT20.3DA", 3, 4, 2.f, 0.f, 24},
         {L"VEKT\\VEKT30.3DA", 2, 2, 0.f}, // Table supporting the foil and code book.
         {L"VEKT\\VEKT57.3DA", 2, 2, 0.002f, 1.f}, // Clock hands clear the coplanar dial.
         {L"VEKT\\VEKT57.3DA", 2, 3, 0.002f, 1.f},
@@ -86,7 +94,8 @@ void ModelAnim::Read(AssetStream& s)
                 if (s.GetSourceFilename() == override.filename && anim + 1 == override.animation &&
                     (override.frame == 0 || frame + 1 == override.frame))
                 {
-                    m.m_sortingDepthBiasScale = override.scale;
+                    if (override.primitive < 0) { m.m_sortingDepthBiasScale = override.scale; }
+                    else { m.m_primitiveDepthBiases.push_back({override.primitive, override.scale}); }
                     depthOffset = override.depthOffsetDos * DespToFloat;
                 }
             }

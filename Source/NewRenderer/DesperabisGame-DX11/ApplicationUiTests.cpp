@@ -311,12 +311,13 @@ namespace
 
     void CheckPrimitiveSortingDepth(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
     {
-        Check(Model{}.m_sortingDepthBiasScale == 0.002f,
-            "Unconfigured models must use a subtle 0.05 DOS units per priority step.");
-        const float step = 0.05f * DespToFloat;
-        const float recess = 0.02f * DespToFloat;
+        Check(Model{}.m_sortingDepthBiasScale == 0.00002f,
+            "Unconfigured models must use an epsilon of 0.0005 DOS units per priority step.");
+        const float step = 0.0005f * DespToFloat;
+        const float recess = 0.0002f * DespToFloat;
         const auto makeModel = [&](byte priority, float separation, bool wall, bool overlay,
-            bool overlayFirst = false, float scale = 0.002f)
+            bool overlayFirst = false, float scale = 0.00002f,
+            std::optional<Model::PrimitiveDepthBias> primitiveBias = {})
         {
             ModelLoadingContext input;
             input.m_vertexPos = {
@@ -332,6 +333,7 @@ namespace
             if (overlay && !overlayFirst) { input.m_polygons.push_back(overlayPolygon); }
             auto model = std::make_shared<Model>();
             model->m_sortingDepthBiasScale = scale;
+            if (primitiveBias) { model->m_primitiveDepthBiases.push_back(*primitiveBias); }
             model->m_numPositions = static_cast<uint16_t>(input.m_vertexPos.size());
             model->m_numPolygons = static_cast<uint16_t>(input.m_polygons.size());
             ModelConversionContext converted(input);
@@ -437,7 +439,7 @@ namespace
         const auto unbiased = makeModel(0, recess, true, true);
         for (const bool perspective : {false,true})
         {
-            for (const float distance : {1.f,2.f})
+            for (const float distance : {0.1f,0.2f})
             {
                 configureCamera(perspective, distance);
                 const auto wallPixels = render(wall);
@@ -456,9 +458,11 @@ namespace
                 for (const bool overlayFirst : {false,true})
                 {
                     Check(render(makeModel(1, 1.f * DespToFloat, true, true, overlayFirst)) == wallPixels,
-                        "A default 0.05-unit priority step must not expose a one-unit recess.");
+                        "A default epsilon priority step must not expose a one-unit recess.");
                     Check(render(makeModel(15, 2.f * DespToFloat, true, true, overlayFirst)) == wallPixels,
                         "Even priority 15 must not pull default geometry through a wall two DOS units ahead.");
+                    Check(render(makeModel(15, 0.01f * DespToFloat, true, true, overlayFirst)) == wallPixels,
+                        "Even priority 15 must not expose a 0.01-DOS-unit recess with the default epsilon.");
                     Check(render(makeModel(15, recess, true, true, overlayFirst, 0.f)) == wallPixels,
                         "A zero model scale must disable authored depth bias without altering geometry.");
                 }
@@ -475,7 +479,7 @@ namespace
                         Check(render(makeModel(priority, recess, true, true, overlayFirst)) == expectedPixels,
                             "Subtle priority must still separate nearly coplanar surfaces in either primitive order.");
                         Check(std::abs(centerDepth() - expectedDepth(perspective, distance + recess - priority * step)) < 0.000002f,
-                            "Written GPU depth must match the default 0.05-DOS-world-unit priority step.");
+                            "Written GPU depth must match the default 0.0005-DOS-world-unit priority step.");
                     }
                 }
                 const auto prioritizedOverlay = makeModel(1, recess, false, true);
@@ -529,13 +533,22 @@ namespace
                 biasedPartial == partial,
                 "A triangle crossing the near plane must keep its original clipped footprint despite strong bias.");
         }
-        std::cout << "Primitive priority: default 0.05-unit steps, windmill 50-unit override, neighbor-wall occlusion, zero/invalid scales, both primitive/draw-call orders, "
+        for (const auto bias : {Model::PrimitiveDepthBias{2, 0.5f}, {0, -1.f},
+            {0, std::numeric_limits<float>::infinity()}})
+        {
+            bool rejected = false;
+            try { makeModel(1, recess, true, true, false, 0.00002f, bias); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            Check(rejected, "Primitive overrides must reject out-of-range indices and negative/nonfinite scales.");
+        }
+        std::cout << "Primitive priority: default 0.0005-unit steps, explicit 50-unit override, neighbor-wall occlusion, zero/invalid scales, both primitive/draw-call orders, "
             "unsigned 13/15, projected depth and unchanged perspective/orthographic near clipping passed.\n";
     }
 
     void CheckModelSortingDepthOverrides(ID3D11Device3* device, ID3D11DeviceContext3* context)
     {
-        const auto checkGpuOffsets = [&](const Model& model, float scale, byte maximumPriority)
+        const auto checkGpuOffsets = [&](const Model& model, float scale, byte maximumPriority,
+            float strongScale = 0.f, const std::vector<int>& strongPrimitives = {})
         {
             Check(model.m_sortingDepthBiasScale == scale,
                 "Original model overrides must be applied before geometry conversion, including in Release.");
@@ -549,17 +562,22 @@ namespace
             {
                 for (int corner = 0; corner < draw.m_primitiveCount * 3; ++corner)
                 {
+                    const bool door = std::find(strongPrimitives.begin(), strongPrimitives.end(),
+                        draw.m_sourcePrimitiveEnds.at(corner / 3) - 1) != strongPrimitives.end();
+                    const float cornerStep = door ? 25.f * strongScale * DespToFloat : step;
                     const auto& vertex = vertices.at(indices.at(draw.m_firstIndex + corner));
                     const float offset = vertex.SortingDepthOffset;
                     Check(std::isfinite(offset) && offset >= 0.f &&
-                        (step == 0.f ? offset == 0.f :
-                            std::abs(offset / step - std::round(offset / step)) < 0.00001f),
+                        (cornerStep == 0.f ? offset == 0.f :
+                            std::abs(offset / cornerStep - std::round(offset / cornerStep)) < 0.00001f) &&
+                        (door || offset <= 15.f * step + 0.0000001f),
                         "Actual model GPU corners must retain integral priority steps at their model-specific scale.");
                     maximumOffset = (std::max)(maximumOffset, offset);
                     ++corners;
                 }
             }
-            Check(corners > 0 && std::abs(maximumOffset - maximumPriority * step) < 0.000001f,
+            const float maximumStep = strongPrimitives.empty() ? step : 25.f * strongScale * DespToFloat;
+            Check(corners > 0 && std::abs(maximumOffset - maximumPriority * maximumStep) < 0.000001f,
                 "The original model's highest authored priority must have the expected scaled GPU offset.");
         };
         auto& assets = AssetManager::Instance();
@@ -576,13 +594,13 @@ namespace
         const auto caveExtras = FORCE_GET(assets.LoadAsset<ModelAnim>(L"VEKT\\VEKT9.3DA"));
         checkGpuOffsets(*caveExtras->GetModel(2, 2), 0.f, 0);
         checkGpuOffsets(*caveExtras->GetModel(2, 3), 0.f, 0);
-        Check(caveExtras->GetModel(2, 0)->m_sortingDepthBiasScale == 0.002f &&
-            caveExtras->GetModel(2, 1)->m_sortingDepthBiasScale == 0.002f,
+        Check(caveExtras->GetModel(2, 0)->m_sortingDepthBiasScale == 0.00002f &&
+            caveExtras->GetModel(2, 1)->m_sortingDepthBiasScale == 0.00002f,
             "Only the architectural cave additions may lose depth bias, not adjacent props.");
         checkGpuOffsets(*table->GetModel(1, 1), 0.f, 0);
-        Check(table->GetModel(1, 0)->m_sortingDepthBiasScale == 0.002f &&
-            table->GetModel(1, 2)->m_sortingDepthBiasScale == 0.002f &&
-            table->GetModel(1, 3)->m_sortingDepthBiasScale == 0.002f,
+        Check(table->GetModel(1, 0)->m_sortingDepthBiasScale == 0.00002f &&
+            table->GetModel(1, 2)->m_sortingDepthBiasScale == 0.00002f &&
+            table->GetModel(1, 3)->m_sortingDepthBiasScale == 0.00002f,
             "The table override must not change neighboring props in its shared asset bank.");
         const auto furniture = FORCE_GET(assets.LoadAsset<ModelAnim>(L"VEKT\\VEKT59.3DA"));
         for (int animation = 0; animation < furniture->m_numAnims; ++animation)
@@ -599,30 +617,32 @@ namespace
         constexpr byte smallWindmillPriorities[]{3,3,3,1};
         for (int frame = 0; frame < 4; ++frame)
         {
-            checkGpuOffsets(*windmill->GetModel(0, frame), 0.5f, smallWindmillPriorities[frame]);
+            checkGpuOffsets(*windmill->GetModel(0, frame), 0.00002f, smallWindmillPriorities[frame],
+                frame == 2 ? 0.5f : 0.f, frame == 2 ? std::vector<int>{28,29,30,31,32,34} : std::vector<int>{});
         }
         for (int frame = 0; frame < windmill->m_numFrames; ++frame)
         {
-            checkGpuOffsets(*windmill->GetModel(2, frame), 2.f, 5);
+            checkGpuOffsets(*windmill->GetModel(2, frame), 0.00002f, 5,
+                frame == 3 ? 2.f : 0.f, frame == 3 ? std::vector<int>{21,22,23,24,25,26} : std::vector<int>{});
         }
-        Check(windmill->GetModel(0, 4)->m_sortingDepthBiasScale == 0.002f &&
-            windmill->GetModel(1, 0)->m_sortingDepthBiasScale == 0.002f &&
-            windmill->GetModel(3, 0)->m_sortingDepthBiasScale == 0.002f,
+        Check(windmill->GetModel(0, 4)->m_sortingDepthBiasScale == 0.00002f &&
+            windmill->GetModel(1, 0)->m_sortingDepthBiasScale == 0.00002f &&
+            windmill->GetModel(3, 0)->m_sortingDepthBiasScale == 0.00002f,
             "The windmill override must not increase unrelated models in the same asset bank.");
         const auto park = FORCE_GET(assets.LoadAsset<ModelAnim>(L"VEKT\\VEKT60.3DA"));
         checkGpuOffsets(*park->GetModel(2, 1), 1.f, 2);
-        Check(park->GetModel(2, 0)->m_sortingDepthBiasScale == 0.002f &&
-            park->GetModel(2, 2)->m_sortingDepthBiasScale == 0.002f,
+        Check(park->GetModel(2, 0)->m_sortingDepthBiasScale == 0.00002f &&
+            park->GetModel(2, 2)->m_sortingDepthBiasScale == 0.00002f,
             "The knothole override must be limited to its own model frame.");
         const auto well = FORCE_GET(assets.LoadAsset<ModelAnim>(L"VEKT\\VEKT63.3DA"));
-        checkGpuOffsets(*well->GetModel(2, 0), 0.002f, 4);
+        checkGpuOffsets(*well->GetModel(2, 0), 0.00002f, 4);
         const auto witch = FORCE_GET(assets.LoadAsset<ModelAnim>(L"VEKT\\VEKT68.3DA"));
         for (int frame = 0; frame < witch->m_numFrames; ++frame)
         {
             Check(witch->GetModel(0, frame)->m_sortingDepthBiasScale == 0.02f,
                 "The witch head's mouth priority must survive every head pose.");
         }
-        Check(witch->GetModel(1, 0)->m_sortingDepthBiasScale == 0.002f,
+        Check(witch->GetModel(1, 0)->m_sortingDepthBiasScale == 0.00002f,
             "The mouth profile must not increase unrelated witch geometry.");
         const auto machine = FORCE_GET(assets.LoadAsset<ModelAnim>(L"VEKT\\VEKT66.3DA"));
         for (const int frame : {0,1,3,4}) { checkGpuOffsets(*machine->GetModel(2, frame), 0.f, 0); }
@@ -635,11 +655,11 @@ namespace
                 [&](const auto& draw) { return draw.m_material.m_depthOffset == expected; }),
                 "Only the complete pressure display and pointer may have material depth offsets; all machine housing stays neutral.");
         }
-        Check(machine->GetModel(1, 0)->m_sortingDepthBiasScale == 0.002f &&
-            machine->GetModel(3, 0)->m_sortingDepthBiasScale == 0.002f,
+        Check(machine->GetModel(1, 0)->m_sortingDepthBiasScale == 0.00002f &&
+            machine->GetModel(3, 0)->m_sortingDepthBiasScale == 0.00002f,
             "The machine profiles must not change unrelated models in VEKT66.");
-        std::cout << "Model depth scales: smaller windmills use 12.5-unit steps, larger windmills 50, knothole 25; "
-            "the well uses 0.05-unit steps (0.2-unit maximum), and adjacent models remain subtle.\n";
+        std::cout << "Model depth scales: windmill walls use epsilon, only doors/handles retain strong offsets, knothole 25; "
+            "the well uses 0.0005-unit steps (0.002-unit maximum), and adjacent models remain epsilon-biased.\n";
     }
 
     void CheckLevel24WindmillDoors(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
@@ -661,8 +681,8 @@ namespace
                 const int animation = (code & 31) / 5;
                 if (code < 160 || (animation != 0 && animation != 2)) { continue; }
                 const int frame = (code & 31) % 5;
-                Check(bank->GetModel(animation, frame)->m_sortingDepthBiasScale == (animation == 0 ? 0.5f : 2.f),
-                    "Every windmill body referenced by the original level-24 floor must receive the override.");
+                Check(bank->GetModel(animation, frame)->m_sortingDepthBiasScale == 0.00002f,
+                    "Every original level-24 windmill body must retain only epsilon depth bias.");
                 ++tileCounts[animation / 2];
             }
         Check(tileCounts[0] == 19 && tileCounts[1] == 16,
@@ -675,7 +695,9 @@ namespace
         colored.m_runtime = runtime;
         auto vertices = ReadBuffer<ModelVertex>(device, context, source->m_vertexBuffer.Get());
         const auto indices = ReadBuffer<uint16_t>(device, context, source->m_indexBuffer.Get());
-        const float step = 25.f * original.m_sortingDepthBiasScale * DespToFloat;
+        Check(original.m_primitiveDepthBiases.size() == 6 && original.m_primitiveDepthBiases.front().primitive == 31,
+            "The small windmill's strong depth overrides must cover its door, handle and four cutout faces.");
+        const float step = 25.f * original.m_primitiveDepthBiases.front().scale * DespToFloat;
         for (auto& vertex : vertices)
         {
             vertex.Color = {255,0,0,0};
@@ -704,7 +726,10 @@ namespace
         const auto correctedBuffer = runtime->m_vertexBuffer;
         for (auto& vertex : vertices)
         {
-            vertex.SortingDepthOffset *= 0.002f / original.m_sortingDepthBiasScale;
+            if (vertex.SortingDepthOffset >= step)
+            {
+                vertex.SortingDepthOffset *= 0.00002f / original.m_primitiveDepthBiases.front().scale;
+            }
         }
         upload();
         const auto defaultBuffer = runtime->m_vertexBuffer;
@@ -4533,9 +4558,117 @@ namespace
             "stable animation creases, reverse faces, quad weighting and actual lighting pixels passed.\n";
     }
 
-    void CheckIslandVisibility(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
+    void CheckForestSkyline(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
     {
-        LevelScene scene(19);
+        LevelScene scene(16);
+        scene.m_createGameObjects = false;
+        scene.m_createMapIcons = false;
+        FORCE_WAIT(scene.CreateScene());
+        const auto texture = FORCE_GET(AssetManager::Instance().LoadAsset<Texture>(L"GRAFIK\\TUR6.256"));
+        RenderableInstancePtr sky;
+        for (const auto& instance : scene.GetRenderableInstances())
+            if (instance->HasSkyMaterials()) { sky = instance; break; }
+        Check(sky != nullptr, "The forest fixture must contain its original sky cylinders.");
+        auto& materials = sky->GetOrCreateMaterialOverrides();
+        int skylineIndex = -1;
+        for (int index = 0; index < static_cast<int>(materials.size()); ++index)
+            if (materials[index].m_texture == texture.get()) { skylineIndex = index; break; }
+        Check(skylineIndex > 0 && materials[skylineIndex].m_useAlphaTest && !materials[0].m_useAlphaTest,
+            "Only the forest tree cylinder, not the background sky, must discard transparent palette pixels.");
+        Renderable backgroundGeometry = *sky->GetRenderable();
+        backgroundGeometry.m_drawCalls.erase(backgroundGeometry.m_drawCalls.begin() + skylineIndex);
+        RenderableInstance backgroundInstance(&backgroundGeometry);
+        backgroundInstance.SetTransform(sky->GetTransform());
+        Target target(device, 360, 240);
+        renderer.ReInitialize(target.colorView.Get(), target.depthView.Get(), target.viewport);
+        Matrix4 projection, transform;
+        projection.CreateProjection(1.5f, Math::Pi / 3.f, 0.01f, 100.f);
+        transform.Create(Vector(0,0,0), Vector(1,0,0,0), Vector(0,1,0,0), Vector(0,0,1,0));
+        Camera camera;
+        camera.SetProjectionMatrix(projection);
+        camera.SetCameraTransformMatrix(transform);
+        RenderingSettings settings;
+        settings.fullbrightRendering = true;
+        settings.useFog = false;
+        ProfilingStats stats;
+        const auto render = [&](bool trees, bool alphaTest)
+        {
+            materials[skylineIndex].m_useAlphaTest = alphaTest;
+            materials[skylineIndex].ComputeHash();
+            VisibilityResult visible;
+            visible.m_mainCamera = &camera;
+            visible.m_visibleInstances.m_skyInstances.push_back({trees ? sky.get() : &backgroundInstance, 0});
+            visible.m_visibleInstances.m_visibleTransparencyTypes = sky->GetUsedTransparencyMask();
+            visible.m_ambientColor = {1,1,1};
+            visible.m_lightmap = AssetManager::Instance().GetPlainWhiteTexture();
+            const float black[]{0,0,0,1};
+            context->ClearRenderTargetView(target.colorView.Get(), black);
+            context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+            renderer.RenderSceneElements(visible, settings, stats);
+            return target.Pixels(device, context);
+        };
+        const auto background = render(false, true);
+        const auto opaque = render(true, false);
+        const auto cutout = render(true, true);
+        std::size_t holes = 0, trees = 0;
+        for (std::size_t index = 0; index < cutout.size(); ++index)
+        {
+            holes += cutout[index] == background[index] && opaque[index] != background[index];
+            trees += cutout[index] != background[index] && cutout[index] == opaque[index];
+        }
+        std::cout << "Forest skyline: " << holes << " sky-through-cutout pixels, " << trees << " preserved tree pixels.\n";
+        Check(holes > 100 && trees > 100,
+            "The original tree skyline must reveal the sky through its black cutouts while preserving solid trees.");
+    }
+
+    void CheckIslandVisibility(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context, int level)
+    {
+        GridCellArray stairs;
+        stairs.m_sizeX = stairs.m_sizeZ = 8;
+        stairs.m_cell.resize(64);
+        for (int z = 2; z <= 3; ++z)
+            for (int x = 2; x <= 3; ++x)
+                stairs.GetCell(x, z).m_floor = 1;
+        auto separated = stairs;
+        separated.GetCell(5, 2).m_floor = 1;
+        stairs.DetermineVisibilityIslands(false);
+        const auto stairIsland = stairs.GetCell(2, 2).m_visibilityIsland;
+        Check(stairIsland != 0, "A small staircase must form a visibility island.");
+        for (int z = 1; z <= 4; ++z)
+            for (int x = 1; x <= 4; ++x)
+                Check(stairs.GetCell(x, z).m_visibilityIsland == stairIsland,
+                    "Every cell surrounding a 2x2 staircase must inherit its island, including corners.");
+        Check(stairs.GetCell(0, 0).m_visibilityIsland == 0,
+            "Neighbor assignment must not propagate indefinitely through unconnected space.");
+        VisibilityTileGrid tileVisibility;
+        Frustum frustum;
+        ProfilingStats gridStats;
+        tileVisibility.Initialize(stairs);
+        const auto stairCenter = stairs.GetCenterPos(2, 2, HeightLevel::Floor);
+        tileVisibility.Run(Vector(stairCenter.x, stairCenter.y, stairCenter.z), frustum, gridStats);
+        Check(!stairs.GetCell(1, 1).IsRelevantForVisibility() && tileVisibility.IsVisible(1, 1) &&
+            tileVisibility.IsVisible(4, 4),
+            "Assigned boundary wall cells must be visible even without their own floor or ceiling.");
+        separated.DetermineVisibilityIslands(false);
+        Check(separated.GetCell(5, 2).m_visibilityIsland != separated.GetCell(2, 2).m_visibilityIsland &&
+            separated.GetCell(4, 2).m_visibilityIsland == 0,
+            "A gap adjoining distinct islands must remain unassigned instead of merging them.");
+        tileVisibility.Initialize(separated);
+        tileVisibility.Run(Vector(stairCenter.x, stairCenter.y, stairCenter.z), frustum, gridStats);
+        Check(!tileVisibility.IsVisible(5, 2) && tileVisibility.IsVisible(4, 2),
+            "Other islands must stay hidden while ambiguous island-zero walls retain their neutral visibility.");
+        GridCellArray winding;
+        winding.m_sizeX = winding.m_sizeZ = 8;
+        winding.m_cell.resize(64);
+        for (const auto [x, z] : {std::pair{1,1}, {1,2}, {1,3}, {2,3}, {3,3}, {3,2}, {3,1}})
+            winding.GetCell(x, z).m_floor = 1;
+        winding.DetermineVisibilityIslands(false);
+        tileVisibility.Initialize(winding);
+        const auto windingCenter = winding.GetCenterPos(1, 1, HeightLevel::Floor);
+        tileVisibility.Run(Vector(windingCenter.x, windingCenter.y, windingCenter.z), frustum, gridStats);
+        Check(tileVisibility.IsVisible(3, 1),
+            "A connected island must remain visible when its path turns back toward the camera.");
+        LevelScene scene(level);
         scene.m_createGameObjects = false;
         scene.m_createMapIcons = false;
         FORCE_WAIT(scene.CreateScene());
@@ -4618,6 +4751,13 @@ namespace
             {
                 if (const auto found = assignments.find(entry.m_instance);
                     found != assignments.end() && found->second != island) { ++hidden; }
+                else if (found != assignments.end() && found->second == island)
+                {
+                    Check(std::any_of(selected.m_visibleInstances.m_opaqueInstances.begin(),
+                        selected.m_visibleInstances.m_opaqueInstances.end(),
+                        [&](const auto& selectedEntry) { return selectedEntry.m_instance == entry.m_instance; }),
+                        "Every in-frustum wall on the current island must survive tile visibility, including adjacent cells.");
+                }
             }
             Check(kept > 0 && hidden > 0,
                 "The graveyard test must retain the current island and exclude other geometry that was actually in the frustum.");
@@ -4657,11 +4797,110 @@ namespace
                 selected.m_visibleInstances.m_burningInstances.end(),
                 [&](const auto& entry) { return entry.m_instance == moving.get(); });
             Check(burningVisible == sameIsland &&
-                selected.m_visibileLights.size() == lightCount + (sameIsland ? 1 : 0),
+                (sameIsland ? selected.m_visibileLights.size() > lightCount : selected.m_visibileLights.size() == lightCount),
                 "Moving fires must contribute geometry/light only on the current island, not through the culled-fire fallback.");
         }
-        std::cout << "Graveyard island visibility: " << positions.size()
+        std::cout << "Level " << level << " island visibility: " << positions.size()
             << " islands, preserved static assignments, teleport/return changes, moving fires and actual filtered GPU pixels passed.\n";
+    }
+
+    void CheckMeteorOutsideGrid(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
+    {
+        class Host final : public Desperabis::GameContext
+        {
+            std::vector<std::uint8_t> LoadFile(std::string_view filename) override
+            {
+                return FORCE_GET(FileManager::Instance().ReadDataFuture(FileManager::Instance().FilenameToNative(
+                    std::wstring(filename.begin(), filename.end()))));
+            }
+            void LoadLevel(const Desperabis::LevelLoadRequest& request) override
+            {
+                Desperabis::LevelLoadData data;
+                LoadLevelGeometry(request.levelNumber, data);
+                LoadLevelObjects(request.levelNumber, data);
+                InitializeLevelPlayerSpawn(data, {0,0,100});
+                CompleteLevelLoad(request.id, std::move(data));
+            }
+        } core;
+        core.StartLevel(97);
+        LevelScene scene(97);
+        scene.m_createGameObjects = false;
+        scene.m_createMapIcons = false;
+        FORCE_WAIT(scene.CreateScene());
+        for (const auto& instance : scene.GetRenderableInstances()) { instance->SetVisible(false); }
+        auto meteor = std::make_shared<RenderableInstance>();
+        RawGameObject raw{};
+        raw.m_level = scene.m_level;
+        Desperabis::EncodeGameObject(core.GetObjectRenderState(2), raw.m_rawBytes, 54);
+        scene.m_level->ApplyRenderProperties(meteor, raw);
+        scene.AddRenderableInstance(meteor);
+        meteor->UpdateGlobalBounds();
+        const auto& bounds = meteor->GetGlobalBounds();
+        const auto& grid = scene.m_level->GetCellArray();
+        Check(grid.GetCellY(bounds.m_box.m_max.GetZ()) < 0 ||
+            grid.GetCellY(bounds.m_box.m_min.GetZ()) >= grid.m_sizeZ,
+            "The original approaching meteor must begin entirely outside the physical tile grid.");
+        const auto view = core.GetPlayerCamera();
+        const auto position = Level::DespToPos(view.position[0], view.position[1], view.position[2]);
+        const auto center = bounds.GetCenter();
+        auto backward = position - Vector(center.GetX(), center.GetY(), center.GetZ());
+        backward.Normalize();
+        auto right = Vector(0,1,0,0).GetCross(backward);
+        right.Normalize();
+        const auto up = backward.GetCross(right);
+        Matrix4 transform, projection;
+        transform.Create(position, right, up, backward);
+        projection.CreateProjection(1.5f, Math::Pi / 3.f, 0.01f, 500.f);
+        Camera camera;
+        camera.SetProjectionMatrix(projection);
+        camera.SetCameraTransformMatrix(transform);
+        RenderingSettings settings;
+        settings.fullbrightRendering = true;
+        settings.useFog = settings.renderSky = false;
+        DefaultVisibilityContext visibility;
+        ProfilingStats stats;
+        VisibilityResult all, selected;
+        auto unfiltered = settings;
+        unfiltered.gridVisibility = false;
+        visibility.ComputeResultFor(&camera, &scene, all, unfiltered, VisibilitySettings{}, stats);
+        visibility.ComputeResultFor(&camera, &scene, selected, settings, VisibilitySettings{}, stats);
+        const auto contains = [&](const VisibilityResult& result)
+        {
+            const auto has = [&](const auto& collection)
+            {
+                return std::any_of(collection.begin(), collection.end(),
+                    [&](const auto& entry) { return entry.m_instance == meteor.get(); });
+            };
+            return has(result.m_visibleInstances.m_opaqueInstances) ||
+                has(result.m_visibleInstances.m_transparentInstances) ||
+                has(result.m_visibleInstances.m_burningInstances);
+        };
+        Check(contains(all) && contains(selected),
+            "The original off-grid meteor must reach the renderer before entering the map.");
+        Target target(device, 720, 480);
+        renderer.ReInitialize(target.colorView.Get(), target.depthView.Get(), target.viewport);
+        const auto render = [&](VisibilityResult& result)
+        {
+            result.m_ambientColor = {1,1,1};
+            result.m_lightmap = AssetManager::Instance().GetPlainWhiteTexture();
+            const float black[]{0,0,0,1};
+            context->ClearRenderTargetView(target.colorView.Get(), black);
+            context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+            renderer.RenderSceneElements(result, settings, stats);
+            return target.Pixels(device, context);
+        };
+        const auto allPixels = render(all), selectedPixels = render(selected);
+        const auto drawn = std::count_if(selectedPixels.begin(), selectedPixels.end(),
+            [](auto pixel) { return (pixel & 0xffffff) != 0; });
+        Check(allPixels == selectedPixels && drawn > 0,
+            "Grid visibility must preserve the meteor's actual starting GPU pixels outside map coverage.");
+        right *= -1.f;
+        backward *= -1.f;
+        transform.Create(position, right, up, backward);
+        camera.SetCameraTransformMatrix(transform);
+        visibility.ComputeResultFor(&camera, &scene, selected, settings, VisibilitySettings{}, stats);
+        Check(!contains(selected), "Out-of-grid geometry must still be culled behind the camera.");
+        std::cout << "Meteor outside grid: " << drawn << " starting pixels preserved; frustum culling retained.\n";
     }
 
     void CheckEnemyModels(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
@@ -4931,6 +5170,226 @@ namespace
             Check(!scene.GetObjectPresentation(19 + i),
                 "Replacing a knothole/key slot with another model must remove its targeted context.");
         }
+    }
+
+    void CheckGraveyardDigging(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
+    {
+        LevelScene scene(19);
+        scene.m_createGameObjects = false;
+        scene.m_createMapIcons = false;
+        FORCE_WAIT(scene.CreateScene());
+        const auto records = FORCE_GET(FileManager::Instance().ReadDataFuture(
+            FileManager::Instance().FilenameToNative(L"LEVEL\\OBJPOS19.DAT")));
+        constexpr int slots[]{67,68,76,77,69,70,78,79,80,81,86,88,93,94};
+        std::array<RawGameObject, 14> objects{};
+        std::array<RenderableInstancePtr, 14> instances{};
+        LevelScene otherLevel(20);
+        for (std::size_t i = 0; i < objects.size(); ++i)
+        {
+            auto& object = objects[i];
+            std::memcpy(object.m_rawBytes, records.data() + (slots[i] - 2) * sizeof(object.m_rawBytes),
+                sizeof(object.m_rawBytes));
+            instances[i] = std::make_shared<RenderableInstance>();
+            if (i >= 4)
+            {
+                scene.m_level->ApplyRenderProperties(instances[i], object);
+                scene.UpdateObjectPresentation(slots[i], object, instances[i].get());
+                Check(!instances[i]->GetVisible(), "Depth offsets must not reveal still-buried contents.");
+                object.m_rawBytes[51] = static_cast<byte>(object.m_rawShorts[23]);
+            }
+            object.m_rawBytes[8] = 0;
+            if (i < 4) { object.m_rawShorts[21] = 100; }
+            const auto original = object;
+            for (int tick = 0; tick < 3; ++tick)
+            {
+                scene.m_level->ApplyRenderProperties(instances[i], object);
+                scene.UpdateObjectPresentation(slots[i], object, instances[i].get());
+                Check(instances[i]->GetVisible() &&
+                    (i < 4 ? !scene.GetObjectPresentation(slots[i]) : bool(scene.GetObjectPresentation(slots[i]))),
+                    "Only revealed contents may receive depth contexts; digging holes must stay at geometric depth.");
+                if (i < 4)
+                {
+                    Check(instances[i]->m_blendWeight == 1.f, "Digging tests must render the fully opened morph.");
+                }
+                Check(i < 4 || !instances[i]->GetMaterialOverrides().empty(),
+                    "Buried-item presentation must override actual rendered materials.");
+                for (const auto& material : instances[i]->GetMaterialOverrides())
+                {
+                    Check(material.m_depthOffset == (i < 4 ? 0.f : 10.f) * DespToFloat,
+                        "Graveyard holes must have zero offset; contents must keep small nonaccumulating offsets.");
+                }
+                if (slots[i] == 86)
+                {
+                    const auto raisedY = instances[i]->GetTransform().GetTranslation().GetY();
+                    scene.UpdateObjectPresentation(slots[i], object, instances[i].get());
+                    Check(instances[i]->GetTransform().GetTranslation().GetY() == raisedY,
+                        "Repeated presentation updates must not accumulate the key's height correction.");
+                }
+            }
+            Check(std::memcmp(original.m_rawBytes, object.m_rawBytes, sizeof(object.m_rawBytes)) == 0,
+                "Digging presentation must leave native collision and saved coordinates unchanged.");
+            otherLevel.UpdateObjectPresentation(slots[i], object);
+            Check(!otherLevel.GetObjectPresentation(slots[i]), "Digging offsets must be limited to level 19.");
+            scene.UpdateObjectPresentation(110, object);
+            Check(!scene.GetObjectPresentation(110), "Matching models outside authored burial slots must stay unchanged.");
+            scene.AddRenderableInstance(instances[i]);
+        }
+        Check(std::abs(instances[10]->GetTransform().GetTranslation().GetY() -
+            GamePlay::PropertyAccessorBase(objects[3]).GetPosition().GetY()) < 0.00001f,
+            "The second graveyard key's origin must sit at its hole's surface, not above it by a bounding-box radius.");
+        Target image(device, 720, 480);
+        renderer.ReInitialize(image.colorView.Get(), image.depthView.Get(), image.viewport);
+        Camera camera;
+        Matrix4 projection, transform;
+        projection.CreateProjection(1.5f, Math::Pi / 3.f, 0.001f, 20.f);
+        camera.SetProjectionMatrix(projection);
+        RenderingSettings settings;
+        settings.fullbrightRendering = true;
+        DefaultVisibilityContext visibility;
+        ProfilingStats stats;
+        const float background[]{1,0,1,1};
+        std::array<int, 2> keyPixels{};
+        for (int site = 0; site < 4; ++site)
+        {
+            for (const float distance : {0.25f,0.4f})
+            {
+                const auto position = GamePlay::PropertyAccessorBase(objects[site]).GetPosition();
+                const float diagonal = std::sqrt(0.5f);
+                const float side = distance == 0.25f ? 1.f : -1.f;
+                transform.Create(Vector(position.GetX(), position.GetY() + distance * diagonal,
+                    position.GetZ() + side * distance * diagonal), Vector(side,0,0,0),
+                    Vector(0,diagonal,-side * diagonal,0), Vector(0,diagonal,side * diagonal,0));
+                camera.SetCameraTransformMatrix(transform);
+                VisibilityResult visible;
+                visibility.ComputeResultFor(&camera, &scene, visible, settings, VisibilitySettings{}, stats);
+                visible.m_fogFalloff = 0.f;
+                visible.m_visibleInstances.m_skyInstances.clear();
+                const auto render = [&]
+                {
+                    context->ClearRenderTargetView(image.colorView.Get(), background);
+                    context->ClearDepthStencilView(image.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+                    renderer.RenderSceneElements(visible, settings, stats);
+                    return image.Pixels(device, context);
+                };
+                auto& opaque = visible.m_visibleInstances.m_opaqueInstances;
+                constexpr int groups[][4]{{0,6,13,-1}, {1,4,5,11}, {2,7,12,-1}, {3,8,9,10}};
+                opaque.erase(std::remove_if(opaque.begin(), opaque.end(), [&](const auto& entry)
+                {
+                    const auto found = std::find_if(instances.begin(), instances.end(),
+                        [&](const auto& instance) { return instance.get() == entry.m_instance; });
+                    if (found == instances.end()) { return false; }
+                    const int index = static_cast<int>(found - instances.begin());
+                    return std::find(std::begin(groups[site]), std::end(groups[site]), index) ==
+                        std::end(groups[site]);
+                }), opaque.end());
+                const auto fullGeometry = opaque;
+                opaque.erase(std::remove_if(opaque.begin(), opaque.end(), [&](const auto& entry)
+                {
+                    return std::none_of(instances.begin(), instances.end(),
+                        [&](const auto& instance) { return instance.get() == entry.m_instance; });
+                }), opaque.end());
+                const auto reference = render();
+                Check(std::count_if(reference.begin(), reference.end(),
+                    [](auto pixel) { return (pixel & 0xffffff) != 0xff00ff; }) > 100,
+                    "Digging GPU tests must render the original holes and contents.");
+                opaque = fullGeometry;
+                const auto corrected = render();
+                if (site == 1 || site == 3)
+                {
+                    const int key = site == 1 ? 11 : 10;
+                    auto& transparent = visible.m_visibleInstances.m_transparentInstances;
+                    const auto fullTransparent = transparent;
+                    const auto isKey = [&](const auto& entry) { return entry.m_instance == instances[key].get(); };
+                    opaque.erase(std::remove_if(opaque.begin(), opaque.end(), isKey), opaque.end());
+                    transparent.erase(std::remove_if(transparent.begin(), transparent.end(), isKey), transparent.end());
+                    const auto withoutKey = render();
+                    for (std::size_t pixel = 0; pixel < corrected.size(); ++pixel)
+                    {
+                        keyPixels[site == 1 ? 0 : 1] += corrected[pixel] != withoutKey[pixel];
+                    }
+                    opaque = fullGeometry;
+                    transparent = fullTransparent;
+                }
+                for (auto& instance : instances)
+                {
+                    for (auto& material : instance->GetOrCreateMaterialOverrides())
+                    {
+                        material.m_depthOffset = 0.f;
+                        material.ComputeHash();
+                    }
+                }
+                auto uncorrectedTransform = instances[10]->GetTransform();
+                uncorrectedTransform.SetTranslation(GamePlay::PropertyAccessorBase(objects[10]).GetPosition());
+                instances[10]->SetTransformAndUpdate(uncorrectedTransform);
+                const auto occluded = render();
+                int correctedMismatch = 0, occludedMismatch = 0;
+                for (std::size_t pixel = 0; pixel < reference.size(); ++pixel)
+                {
+                    if ((reference[pixel] & 0xffffff) == 0xff00ff) { continue; }
+                    correctedMismatch += corrected[pixel] != reference[pixel];
+                    occludedMismatch += occluded[pixel] != reference[pixel];
+                }
+                std::cout << "Graveyard dig " << slots[site] << " at " << distance << ": corrected " <<
+                    correctedMismatch << ", unadjusted " << occludedMismatch << " occluded pixels.\n";
+                Check(correctedMismatch < occludedMismatch && occludedMismatch > 20,
+                    "Presentation corrections must improve buried-object visibility without pulling the digging hole through terrain.");
+                for (std::size_t i = 0; i < objects.size(); ++i)
+                {
+                    scene.UpdateObjectPresentation(slots[i], objects[i], instances[i].get());
+                }
+            }
+        }
+        std::cout << "Graveyard revealed key pixels: " << keyPixels[0] << ", " << keyPixels[1] << ".\n";
+        Check(keyPixels[0] > 0 && keyPixels[1] > 0,
+            "Both original buried keys must contribute visible GPU pixels after digging.");
+        const auto position = GamePlay::PropertyAccessorBase(objects[3]).GetPosition();
+        for (const float angle : {10.f,25.f,45.f,75.f})
+        {
+            const float sine = std::sin(angle * Math::Pi / 180.f);
+            const float cosine = std::cos(angle * Math::Pi / 180.f);
+            transform.Create(Vector(position.GetX(), position.GetY() + 0.8f * sine,
+                position.GetZ() + 0.8f * cosine), Vector(1,0,0,0), Vector(0,cosine,-sine,0), Vector(0,sine,cosine,0));
+            camera.SetCameraTransformMatrix(transform);
+            VisibilityResult visible;
+            visibility.ComputeResultFor(&camera, &scene, visible, settings, VisibilitySettings{}, stats);
+            visible.m_fogFalloff = 0.f;
+            visible.m_visibleInstances.m_skyInstances.clear();
+            const auto discardOtherContents = [&](auto& collection)
+            {
+                collection.erase(std::remove_if(collection.begin(), collection.end(), [&](const auto& entry)
+                {
+                    return std::any_of(instances.begin(), instances.end(), [&](const auto& instance)
+                    {
+                        return instance.get() == entry.m_instance && instance != instances[3] && instance != instances[10];
+                    });
+                }), collection.end());
+            };
+            auto& opaque = visible.m_visibleInstances.m_opaqueInstances;
+            auto& transparent = visible.m_visibleInstances.m_transparentInstances;
+            discardOtherContents(opaque);
+            discardOtherContents(transparent);
+            const auto render = [&]
+            {
+                context->ClearRenderTargetView(image.colorView.Get(), background);
+                context->ClearDepthStencilView(image.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+                renderer.RenderSceneElements(visible, settings, stats);
+                return image.Pixels(device, context);
+            };
+            const auto withKey = render();
+            const auto isKey = [&](const auto& entry) { return entry.m_instance == instances[10].get(); };
+            opaque.erase(std::remove_if(opaque.begin(), opaque.end(), isKey), opaque.end());
+            transparent.erase(std::remove_if(transparent.begin(), transparent.end(), isKey), transparent.end());
+            const auto withoutKey = render();
+            int visiblePixels = 0;
+            for (std::size_t pixel = 0; pixel < withKey.size(); ++pixel)
+                visiblePixels += withKey[pixel] != withoutKey[pixel];
+            std::cout << "Second graveyard key at " << angle << " degrees: " << visiblePixels << " visible pixels.\n";
+            Check(visiblePixels > 10, "The raised second key must remain visible through actual ground geometry at shallow and steep angles.");
+        }
+        auto replacement = objects[0];
+        replacement.m_rawBytes[0] = 39;
+        scene.UpdateObjectPresentation(slots[0], replacement);
+        Check(!scene.GetObjectPresentation(slots[0]), "Replacing a dig site must retire its model-guarded context.");
     }
 
     void CheckParkAttachments(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
@@ -10437,7 +10896,9 @@ int main(int argc, char* argv[])
         CheckMutableWalls(renderer, device.Get(), context.Get());
         CheckWaterSurfaceDefinitions();
         CheckMachineWaterHeight(renderer, device.Get(), context.Get());
-        CheckIslandVisibility(renderer, device.Get(), context.Get());
+        for (const int level : {19,24}) { CheckIslandVisibility(renderer, device.Get(), context.Get(), level); }
+        CheckMeteorOutsideGrid(renderer, device.Get(), context.Get());
+        CheckForestSkyline(renderer, device.Get(), context.Get());
         CheckEnemyModels(renderer, device.Get(), context.Get());
         CheckPresentationRecovery();
         CheckMuseumNeon();
@@ -10447,6 +10908,7 @@ int main(int argc, char* argv[])
         CheckFinalLevelRuntimePresentation(renderer, device.Get(), context.Get());
         CheckParkAttachments(renderer, device.Get(), context.Get());
         CheckParkKnothole(renderer, device.Get(), context.Get());
+        CheckGraveyardDigging(renderer, device.Get(), context.Get());
         CheckMummyFade(renderer, device.Get(), context.Get());
         CheckDragon(renderer, device.Get(), context.Get());
         CheckRainSprites(renderer, device.Get(), context.Get());

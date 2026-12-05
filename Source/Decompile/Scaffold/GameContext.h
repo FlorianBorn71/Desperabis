@@ -803,6 +803,7 @@ namespace Desperabis
         bool applyingScreenChange = false;
         bool fadeScreenAudio = false;
         bool fadeMenuContentOnly = false;
+        bool screenFadeWorldWarmed = false;
         float screenAudioGain = 1.f;
         std::optional<std::uint8_t> levelAmbientSound, activeAmbientSelector;
         void RefreshScreenAudio();
@@ -810,6 +811,7 @@ namespace Desperabis
         bool QueueScreenChange(std::function<void()> change, double duration, bool menuContentOnly = false);
         bool UpdateScreenFade(double delta);
         void BeginScreenFadeIn(double duration);
+        ApplicationUpdateResult AdvanceApplicationWorld(double delta, InputHandler& input);
         bool pendingLevelStory = false;
         bool pendingEndingBookPreview = false;
         bool storyEndsGame = false;
@@ -819,6 +821,7 @@ namespace Desperabis
         std::optional<std::int16_t> loadedLevelNumber;
         std::string levelLoadError;
         bool ambientPlaybackActive = false;
+        bool ambientPlaybackPaused = false;
         bool rainAmbientActive = false;
         bool underwaterPlaybackActive = false;
         bool underwaterViewActive = false;

@@ -244,32 +244,37 @@ void GridCellArray::DetermineVisibilityIslands(bool IsOutdoor)
         }
     }
 
-    // #3 fill the gaps (a bit), so that walls from neighbor cells have the right island Id
+    // Extend only the original island boundary, never propagate through gaps or join islands.
     for (int i = 0, y = 0; y < m_sizeZ; y++)
     {
         for (int x = 0; x < m_sizeX; x++, i++)
         {
             GridCell& cell(m_cell[i]);
-			if (!cell.IsRelevantForVisibility() || cell.m_visibilityIsland == 0)
+			if (cell.m_visibilityIsland != 0)
 			{
 				continue;
 			}
 
+            byte neighborIsland = 0;
+            bool ambiguous = false;
             for (int yy = y - 1; yy <= y + 1; yy++)
             {
                 for (int xx = x - 1; xx <= x + 1; xx++)
                 {
-                    if (GridCell* other = GetCellOrNull(xx, yy))
+                    if (const GridCell* other = GetCellOrNull(xx, yy))
                     {
-                        if (other->m_visibilityIsland == 0)
+                        if (other->IsRelevantForVisibility() && other->m_visibilityIsland != 0)
                         {
-                            other->m_visibilityIsland = cell.m_visibilityIsland;
-                            yy = 10000; // break;
-                            break;
+                            if (neighborIsland != 0 && neighborIsland != other->m_visibilityIsland)
+                            {
+                                ambiguous = true;
+                            }
+                            neighborIsland = other->m_visibilityIsland;
                         }
                     }
                 }
             }
+            if (!ambiguous) { cell.m_visibilityIsland = neighborIsland; }
         }
     }
 }

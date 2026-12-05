@@ -375,6 +375,17 @@ namespace Desperabis
     bool GameContext::QueueScreenChange(std::function<void()> change, double duration, bool menuContentOnly)
     {
         if (!screenTransitionsEnabled || applyingScreenChange) { return false; }
+        if (screenFade == ScreenFade::In)
+        {
+            if (!pendingScreenChange)
+            {
+                pendingScreenChange = [this, change = std::move(change), duration, menuContentOnly]
+                {
+                    if (!QueueScreenChange(change, duration, menuContentOnly)) { change(); }
+                };
+            }
+            return true;
+        }
         if (screenFade != ScreenFade::None) { return true; }
         pendingScreenChange = std::move(change);
         screenFade = ScreenFade::Out;
@@ -394,6 +405,15 @@ namespace Desperabis
     void GameContext::RefreshScreenAudio()
     {
         if (!audioHandler || !soundEnabled) { return; }
+        if (ambientPlaybackActive)
+        {
+            const bool pause = hasActiveGame && UsesMenuBackground(menuPage);
+            if (pause != ambientPlaybackPaused)
+            {
+                audioHandler->SetAmbientPaused(pause);
+                ambientPlaybackPaused = pause;
+            }
+        }
         std::optional<std::uint8_t> selector;
         if (menuPage == MenuPage::StoryBook || menuPage == MenuPage::CastleIntroduction)
         {
@@ -419,6 +439,7 @@ namespace Desperabis
         if (*selector == 1) { audioHandler->SetAmbientIndoor(playerIndoors); }
         audioHandler->SetAmbientGain(screenAudioGain);
         if (*selector != 102) { audioHandler->StartAmbientPlayback(); }
+        ambientPlaybackPaused = false;
         ambientPlaybackActive = true;
         activeAmbientSelector = selector;
     }
@@ -429,6 +450,7 @@ namespace Desperabis
         screenFadeSeconds = 0;
         screenFadeDuration = menuPage == MenuPage::MainMenu || menuPage == MenuPage::AlternateMainMenu ? 0.15 : duration;
         screenTint = {0, 0, 0, 255};
+        screenFadeWorldWarmed = false;
     }
 
     bool GameContext::UpdateScreenFade(double delta)
@@ -441,6 +463,16 @@ namespace Desperabis
             {
                 if (runtimeState == GameRuntimeState::Loading) { return true; }
                 BeginScreenFadeIn(screenFadeDuration);
+                // Present one simulated frame under black before revealing incoming gameplay.
+                if (menuPage == MenuPage::Gameplay && runtimeState == GameRuntimeState::Ready && !paused)
+                {
+                    return true;
+                }
+            }
+            if (screenFade == ScreenFade::In && menuPage == MenuPage::Gameplay &&
+                runtimeState == GameRuntimeState::Ready && !paused && !screenFadeWorldWarmed)
+            {
+                return true;
             }
             const auto phase = screenFade;
             const double step = std::min(remaining, screenFadeDuration - screenFadeSeconds);
@@ -453,7 +485,10 @@ namespace Desperabis
                 applicationTickAccumulator -= ticks;
                 for (int tick = 0; tick < ticks; ++tick) { UpdatePlayerDeathCamera(); }
             }
-            else { applicationTickAccumulator = 0; }
+            else if (phase != ScreenFade::In || menuPage != MenuPage::Gameplay)
+            {
+                applicationTickAccumulator = 0;
+            }
             const double t = std::clamp(screenFadeSeconds / screenFadeDuration, 0.0, 1.0);
             const double eased = t * t * (3 - 2 * t);
             const UiColor darkRed{96, 5, 5, 255}, black{0, 0, 0, 255}, white{};
@@ -479,6 +514,8 @@ namespace Desperabis
             {
                 screenFade = ScreenFade::None;
                 screenTint = {};
+                auto change = std::move(pendingScreenChange);
+                if (change) { change(); }
                 break;
             }
             if (phase == ScreenFade::DeathRed)
@@ -501,6 +538,10 @@ namespace Desperabis
                 throw;
             }
             applyingScreenChange = false;
+            if (menuPage == MenuPage::Gameplay && runtimeState == GameRuntimeState::Ready)
+            {
+                return true;
+            }
         } while (remaining > 0);
         return true;
     }
@@ -553,6 +594,7 @@ namespace Desperabis
             fadeMenuContentOnly = false;
             pendingScreenChange = [this] { FinishGamePart(); };
         }
+        const bool gameplayFadeIn = screenFade == ScreenFade::In && menuPage == MenuPage::Gameplay;
         if (UpdateScreenFade(delta))
         {
             for (std::size_t i = 0; i < InputKeyCount; ++i)
@@ -560,6 +602,17 @@ namespace Desperabis
                 applicationBlockedKeys[i] = applicationBlockedKeys[i] || snapshot.keys[i];
             }
             queuedText.clear();
+            if (menuPage == MenuPage::Gameplay && runtimeState == GameRuntimeState::Ready && !paused &&
+                (screenFade == ScreenFade::In || (gameplayFadeIn && screenFade == ScreenFade::None)))
+            {
+                const bool warmingUp = screenFade == ScreenFade::In && !screenFadeWorldWarmed;
+                applicationPageChanged = false;
+                snapshot.keys.fill(false);
+                if (warmingUp) { applicationTickAccumulator = 0; }
+                auto result = AdvanceApplicationWorld(warmingUp ? 1.0 / TicksPerSecond : delta, snapshot);
+                if (warmingUp) { screenFadeWorldWarmed = true; }
+                return result;
+            }
             return {};
         }
         if (UsesMenuBackground(menuPage))
@@ -936,6 +989,17 @@ namespace Desperabis
             applicationTickAccumulator = 0;
             return result;
         }
+        for (std::size_t i = 0; i < InputKeyCount; ++i)
+        {
+            snapshot.keys[i] = snapshot.keys[i] && !applicationBlockedKeys[i];
+        }
+        return AdvanceApplicationWorld(delta, snapshot);
+    }
+
+    ApplicationUpdateResult GameContext::AdvanceApplicationWorld(double delta, InputHandler& input)
+    {
+        ApplicationUpdateResult result;
+        const auto pageAtStart = menuPage;
         result.worldDeltaSeconds = delta;
         const double cameraFrame = recordedCameraFrame + delta * TicksPerSecond;
         applicationTickAccumulator += delta * TicksPerSecond;
@@ -947,22 +1011,19 @@ namespace Desperabis
         }
         applicationTickAccumulator -= ticks;
         result.timing = { ticks, ticks };
-        for (std::size_t i = 0; i < InputKeyCount; ++i)
-        {
-            snapshot.keys[i] = snapshot.keys[i] && !applicationBlockedKeys[i];
-        }
-        result.tick = Tick(result.timing, snapshot);
+        result.tick = Tick(result.timing, input);
         if (result.tick->status == GameTickStatus::Advanced && cutscenePlaying)
         {
             recordedCameraFrame = cameraFrame;
         }
-        if (result.tick->status == GameTickStatus::LevelEnded || menuPage != pageAtStart || screenFade != ScreenFade::None)
+        if (result.tick->status == GameTickStatus::LevelEnded || menuPage != pageAtStart ||
+            (screenFade != ScreenFade::None && screenFade != ScreenFade::In))
         {
             result.worldDeltaSeconds = 0;
             result.timing = { 0, 0 };
             for (std::size_t i = 0; i < InputKeyCount; ++i)
             {
-                applicationBlockedKeys[i] = applicationBlockedKeys[i] || snapshot.keys[i];
+                applicationBlockedKeys[i] = applicationBlockedKeys[i] || input.IsKeyPressed(static_cast<InputKey>(i));
             }
             applicationTickAccumulator = 0;
         }

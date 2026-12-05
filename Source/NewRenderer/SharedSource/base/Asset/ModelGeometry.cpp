@@ -497,6 +497,13 @@ void GeometryUtils::ConvertPolygons(class Model& model, ModelConversionContext& 
     {
         throw std::invalid_argument("Model sorting-depth bias scale must be finite and nonnegative.");
     }
+    for (const auto& bias : model.m_primitiveDepthBiases)
+    {
+        if (bias.primitive < 0 || bias.primitive >= model.m_numPolygons || !std::isfinite(bias.scale) || bias.scale < 0.f)
+        {
+            throw std::invalid_argument("Primitive depth bias requires a valid primitive and finite nonnegative scale.");
+        }
+    }
     const Palette& palette = AssetManager::Instance().GetDefaultPalette();
     std::vector<float> vertexBrightness(model.m_numPositions, -1.f);
     for (int i = 0; i < model.m_numPolygons; ++i)
@@ -762,12 +769,17 @@ void GeometryUtils::ConvertPolygons(class Model& model, ModelConversionContext& 
             model.m_numUnsupportedPrimitives++;
             break;
         }
+        float depthScale = model.m_sortingDepthBiasScale;
+        for (const auto& bias : model.m_primitiveDepthBiases)
+        {
+            if (bias.primitive == i) { depthScale = bias.scale; break; }
+        }
         for (std::size_t vertex = firstVertex; vertex < vertices.size(); ++vertex)
         {
             auto& v = vertices[vertex];
             if (glass) { v.Color = {180,220,255,0}; }
             // Native world-unit steps are deliberately attenuated per model; priority zero stays unbiased.
-            v.SortingDepthOffset = p.GetSortingPriority() * 25.f * model.m_sortingDepthBiasScale * DespToFloat;
+            v.SortingDepthOffset = p.GetSortingPriority() * 25.f * depthScale * DespToFloat;
             float brightness = vertexBrightness[v.GetPositionIndex1()];
             if (brightness < 0.f)
             {

@@ -51,6 +51,7 @@ namespace Desperabis
         virtual void EndAmbientLoopCreation(std::size_t) { throw std::logic_error("Ambient audio is unsupported."); }
         virtual void StartAmbientPlayback() { throw std::logic_error("Ambient audio is unsupported."); }
         virtual void StopAmbientPlayback() { throw std::logic_error("Ambient audio is unsupported."); }
+        virtual void SetAmbientPaused(bool) { throw std::logic_error("Ambient pausing is unsupported."); }
         virtual void SetAmbientIndoor(bool) { throw std::logic_error("Indoor ambient audio is unsupported."); }
         virtual void SetAmbientGain(float) { throw std::logic_error("Ambient gain control is unsupported."); }
         virtual void CreateMusicPlayback(const std::vector<std::uint8_t>&, bool)

@@ -27,6 +27,7 @@ public:
     void EndAmbientLoopCreation(std::size_t loopLengthFrames) override;
     void StartAmbientPlayback() override;
     void StopAmbientPlayback() override;
+    void SetAmbientPaused(bool paused) override;
     void SetAmbientIndoor(bool indoors) override;
     void SetAmbientGain(float gain) override;
     void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool looping) override;

@@ -274,6 +274,12 @@ The original level-36 gameplay gaps below are now implemented from
 [helper evidence](level36-helper-evidence.txt) and collision 121's
 `0EF0:0E7F..0EFE` branch in [interaction evidence](player-collision-evidence.txt).
 
+As a modern safety rule, the rooftop metal pole can only leave the player's
+hand where its grounded placement collides with the original slot-33 socket.
+Refusal happens before allocating a world object or spending weapon resources.
+Successful insertion still uses the recovered pole handler; other levels retain
+their general pole-placement behavior.
+
 | ID | Handler (existing provisional name) | Native slots | Recovered behavior |
 | --- | --- | --- | --- |
 | 84 | ItemHiddenInBox | 60, 68, 70, 93 | Sets pickup collision to 1 only at health 1000. Opening the linked containers activates keys 2, 1, 4 and medicine 200. |
@@ -663,7 +669,7 @@ and [bucket animation/model recipe](weapon-sequence-evidence.txt) at
   14/15) use priority zero. Increasing the global priority multiplier therefore
   cannot reveal its backing through the uncut tree wall. This model explicitly
   retains scale 1.0 (25 DOS units per priority step); ordinary models now
-  default to scale 0.002 (0.05-unit steps). A level-30,
+  default to scale 0.00002 (0.0005-unit epsilon steps). A level-30,
   slot-and-model-guarded presentation context adds 25 DOS world units of
   material depth offset to both the knothole and its key, preserving their
   relative depths, authored priority differences and native gameplay/save
@@ -907,9 +913,16 @@ Book/level and chapter-image boundaries take **0.6 seconds per direction**;
 inventory/menu boundaries take **0.15 seconds per direction**. The final
 closed cover takes **4 seconds to fade out**, followed by the normal
 **0.15-second main-menu fade-in**. Smoothstep
-color interpolation reaches exact black/white endpoints. World simulation,
-book clocks and navigation freeze during transitions, and input pressed
-during a fade is consumed rather than replayed. Load failures still propagate
+color interpolation reaches exact black/white endpoints. World simulation
+freezes during fade-out and loading. Incoming gameplay executes one native
+tick under a fully black mask, followed by object/scene/camera synchronization
+and rendering, before fade-in advances. Gameplay and cutscene clocks then
+run throughout fade-in, including automatic slope movement; fractional native
+ticks are retained. Loading stalls do not become warm-up simulation time.
+Book clocks and navigation remain frozen during transitions, and input
+pressed during a fade is consumed rather than replayed. Gameplay-triggered
+screen changes during fade-in are deferred until it finishes, not discarded.
+Load failures still propagate
 and clear the black mask; they are not converted into successful loads.
 On death, the camera's native fall continues while the screen darkens over
 **2.5 seconds** to RGB **(96,5,5)**, then fades to black over **1 second**.
@@ -931,10 +944,10 @@ confirms selectors 100/101 -> MUSIC1, 102 -> reuse, and 103..150 -> track
 selector minus 100. Consequently scenes 91 and 96 both use non-looping MUSIC1;
 95 preserves 96's track. No MUSIC2 asset is requested.
 
-The fade-in visibility issue was not mask depth writing: scene-time freezing
+The earlier fade-in visibility issue was not mask depth writing: scene-time freezing
 left the camera-following player light at its initial position. First-person
-view synchronization now positions that light with zero elapsed time before
-visibility collection, without advancing gameplay, physics or light pulses.
+view synchronization positions that light with zero elapsed time before
+visibility collection, independently of the gameplay/scene tick.
 
 Shared DX11 renderer `SetVignette(texture, tint)` / `RenderVignette(stats)`
 is a final, reusable fullscreen RGB-multiplication pass, after world, weapons,
@@ -1271,6 +1284,10 @@ The native horizon target remains 300. Its former perspective approximation
 pitched up by about 62 degrees, missing the meteor. The camera snapshot now
 supplies the meteor's actual rise/run as a presentation-only elevation override,
 retaining native horizontal heading smoothing, player state and timed flow.
+The modern tile visibility pass treats bounds wholly outside the physical
+grid as unclassified rather than invisible. The original starting meteor
+therefore remains visible before entering map coverage, while ordinary
+camera-frustum and depth culling still apply; no native actor coordinates change.
 
 **MeteorImpact (136), `0000:3E89` -> `10AC:B5F4`:** the impact aftermath accumulates
 word 36 and advances word 46 while elapsed > byte 52, subtracting byte 52 + 1
@@ -1482,6 +1499,21 @@ recovery: their presentation is already provided by the level loader.
   No selected object restores the saved display, mask 1 and ordinary
   behavior. A selected non-dig object does not reveal the item. These
   rules cover all ten authored buried objects, not just the two keys.
+- Level-19 presentation leaves the four digging sites (slots 67/68/76/77)
+  at geometric depth: biasing the holes makes them show through fences.
+  Only their ten buried contents (69/70/78/79/80/81/86/88/93/94) receive
+  a small 10-DOS-unit material offset against the uncut terrain.
+  Level/slot/model/pose guards keep this local; it persists after digging and
+  burial behaviors clear, without changing coordinates, collisions or saves.
+  The deeper key in slot 86 receives a renderer-only 20-DOS-unit lift of
+  its origin to the hole's surface, just 3 DOS units above ground. Its depth
+  offset remains 10 units; bounding-box clearance must not set its height.
+  The height correction is recomputed from the native position, never
+  accumulated, and leaves pickup/collision coordinates and saves unchanged.
+  Hidden contents remain hidden. GPU tests render all four original groups
+  against actual ground geometry, compare visibility with presentation corrections removed,
+  and verify that both keys contribute visible pixels, including the second
+  key at 10/25/45/75-degree viewing angles.
 - `DogLeash` (69), `0000:25FE` / `10AC:984B`, links the dog through word 34
   (original leash 96 links dog 90). For an active dog it computes wrapped
   X/Z displacement, heading and Euclidean distance using Pascal Real48
@@ -4009,6 +4041,11 @@ The switch copies return speed `generalPurpose1` into animation rate `generalPur
 when its index is nonpositive or its positive health is not exactly 1000.
 No independent rate-zero guard is added. Only positive index plus health 1000
 dispatches targets and requests the switch's configured sound (instance limit 1).
+The original `10AC:20F3..211B` passes byte 5 directly, with no fallback assignment.
+`1E48:D086` rejects effect zero before playback, so silent ordinary levers are
+native behavior; only grouped-switch activation supplies the recovered default
+effect 2. See [switch evidence](switch-evidence.txt) and
+[sound evidence](sound-evidence.txt). No universal lever fallback is added.
 This branch returns directly, never falling into inventory pickup.
 
 Matching door targets reuse the recovered `10AC:1312..1370` door activation:

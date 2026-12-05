@@ -3021,6 +3021,20 @@ namespace Desperabis
         {
             return WeaponActionStatus::UnimplementedWeapon;
         }
+        if (loadedLevelNumber == 36 && selectedWeapon == WeaponType::TrapOrPole &&
+            inventory[weaponHand - 1].behavior == BehaviorType::MetalPole)
+        {
+            auto placed = inventory[weaponHand - 1];
+            const auto camera = GetPlayerCamera();
+            placed.posX = camera.position[0];
+            placed.posZ = camera.position[2];
+            placed.posY = GetTerrainFloorHeight(placed.posX, camera.position[1], placed.posZ);
+            const auto target = FindCollidingObject(placed);
+            if (target != 33 || worldObjects[target].collisionType != CollisionType::SwitchForMetalPole)
+            {
+                return WeaponActionStatus::NoEffect;
+            }
+        }
         if (selectedWeapon == WeaponType::Stone && inventory[weaponHand - 1].modelId < 30)
         {
             GetSpriteBottom(inventory[weaponHand - 1]);

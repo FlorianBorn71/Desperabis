@@ -115,6 +115,33 @@ namespace
         }
     }
 
+    void TestSlopeDuringFadeIn()
+    {
+        Host host;
+        Input input;
+        host.Load();
+        host.UpdateApplication(0, input);
+        SetSlope(*host.level, 128);
+        host.SetMenuPage(MenuPage::Inventory);
+        host.screenTransitionsEnabled = true;
+        host.SetMenuPage(MenuPage::Gameplay);
+        host.UpdateApplication(0.15, input);
+        Check(host.worldObjects[1].posX == 1500 &&
+            host.GetApplicationPresentation().screenTint.r == 0,
+            "Outgoing fades must not move the player before the black midpoint.");
+        const auto warm = host.UpdateApplication(0, input);
+        Check(warm.tick && warm.tick->status == GameTickStatus::Advanced &&
+            host.worldObjects[1].posX == 1503 && host.GetApplicationPresentation().screenTint.r == 0,
+            "Automatic slope movement must execute under the black mask before fade-in.");
+        Check(!host.UpdateApplication(1.0 / 66, input).tick,
+            "Half a native tick during fade-in must accumulate without moving early.");
+        const auto fading = host.UpdateApplication(1.0 / 66, input);
+        Check(fading.tick && host.worldObjects[1].posX == 1506 && fading.worldDeltaSeconds > 0 &&
+            host.GetApplicationPresentation().screenTint.r > 0 &&
+            host.GetApplicationPresentation().screenTint.r < 255,
+            "Slope movement and renderer time must keep advancing during fade-in, retaining fractional ticks.");
+    }
+
     void TestSlopes()
     {
         Host host;
@@ -839,6 +866,7 @@ int main(int argc, char** argv)
         Check(executable.good() && table == std::array<char, 8>{1,10,26,10,26,97,10,105},
             "The terrain footstep table must match initialized DS:0386 in the original executable.");
         TestSlopes();
+        TestSlopeDuringFadeIn();
         TestBridgeContacts();
         TestFootsteps();
         TestBridgeBehaviors();

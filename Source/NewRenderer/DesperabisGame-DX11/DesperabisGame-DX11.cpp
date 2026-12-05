@@ -1286,6 +1286,8 @@ namespace
 
 		Desperabis::ApplicationUpdateResult application;
 		const auto levelBeforeUpdate = g_gameCore->GetLoadedLevelNumber();
+		const auto pageBeforeUpdate = g_gameCore->GetMenuPage();
+		const bool cutsceneBeforeUpdate = g_gameCore->IsCutscenePlaying();
 		const auto* sceneBeforeUpdate = g_scene.get();
 		try
 		{
@@ -1313,6 +1315,11 @@ namespace
 					g_gameCore->ClearPrompt();
 					g_gameCore->ClearHealthBar();
 				}
+			}
+			if (g_gameCore->GetMenuPage() != pageBeforeUpdate ||
+				g_gameCore->IsCutscenePlaying() != cutsceneBeforeUpdate)
+			{
+				g_gameCore->UpdateHealthBar();
 			}
 			if (application.tick && application.tick->status == Desperabis::GameTickStatus::Advanced)
 			{
