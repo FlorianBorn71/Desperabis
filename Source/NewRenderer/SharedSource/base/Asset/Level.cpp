@@ -660,13 +660,12 @@ float SkyVerticalScale = 0.86f;
 float SkyVerticalOffset = -0.06f; // move full skybox slightly below horizon
 float SkyRotationOffset = -0.48f; // angle in rad
 
-void Level::CreateSkyCylinderMesh(std::vector<DrawCall>& drawcalls, ModelLoadingContext& context, ModelConversionContext& conversion, Texture* skyTexture, float repetitionsU, float relHeight, const Color4& col, TransparencyMode transparency)
+void Level::CreateSkyCylinderMesh(std::vector<DrawCall>& drawcalls, ModelLoadingContext& context, ModelConversionContext& conversion, Texture* skyTexture, float repetitionsU, float relHeight, const Color4& col, TransparencyMode transparency, bool mirrorUpperBand)
 {
 	auto& indices(conversion.m_sortedIndices);
 	auto& positions(context.m_vertexPos);
 	auto& vertices(conversion.m_vertices);
     const int firstIndex = (int)indices.size();
-    const int firstVertex = (int)vertices.size();
 
 	float r = 1.0f;
     float height = r * relHeight;
@@ -679,34 +678,33 @@ void Level::CreateSkyCylinderMesh(std::vector<DrawCall>& drawcalls, ModelLoading
 	const float scaleU = repetitionsU / (float)subDiv; // sky fits 4 times
 	float bottomV = 1.f - (0.5f / (float)skyTexture->m_height); // border clamp
 
-	for (int yaw = 0; yaw <= subDiv; yaw++)
-	{
-		float a0 = (float)yaw * scaleAngle + SkyRotationOffset;
-		float u0 = (float)yaw * scaleU;
-
-		auto AddVertex = [&](float a, float h, const Vector2& tc)
-		{
-			uint16_t idx = (uint16_t)positions.size();
-			positions.emplace_back() = { cosf(a) * r, h * SkyVerticalScale + SkyVerticalOffset, sinf(a) * r, 1.0f };
-			vertices.emplace_back().SetTextured(idx, col, tc);
-		};
-
-		// top:
-		AddVertex(a0, height, Vector2{ u0, 0 });
-		// bottom:
-		AddVertex(a0, 0, Vector2{ u0, bottomV });
-
-		if (yaw > 0)
-		{
-			uint16_t vertexStart = (uint16_t)(firstVertex + (yaw - 1) * 2);
-			indices.push_back(vertexStart + 2);
-			indices.push_back(vertexStart + 3);
-			indices.push_back(vertexStart + 0);
-			indices.push_back(vertexStart + 3);
-			indices.push_back(vertexStart + 1);
-			indices.push_back(vertexStart + 0);
-		}
-	}
+    for (int band = 0; band < (mirrorUpperBand ? 2 : 1); ++band)
+    {
+        const int firstVertex = (int)vertices.size();
+        for (int yaw = 0; yaw <= subDiv; yaw++)
+        {
+            float a0 = (float)yaw * scaleAngle + SkyRotationOffset;
+            float u0 = (float)yaw * scaleU;
+            auto AddVertex = [&](float h, float v)
+            {
+                uint16_t idx = (uint16_t)positions.size();
+                positions.emplace_back() = { cosf(a0) * r, h * SkyVerticalScale + SkyVerticalOffset, sinf(a0) * r, 1.0f };
+                vertices.emplace_back().SetTextured(idx, col, Vector2{u0, v});
+            };
+            AddVertex(height * (band + 1), band == 0 ? 0.f : bottomV);
+            AddVertex(height * band, band == 0 ? bottomV : 0.f);
+            if (yaw > 0)
+            {
+                uint16_t vertexStart = (uint16_t)(firstVertex + (yaw - 1) * 2);
+                indices.push_back(vertexStart + 2);
+                indices.push_back(vertexStart + 3);
+                indices.push_back(vertexStart + 0);
+                indices.push_back(vertexStart + 3);
+                indices.push_back(vertexStart + 1);
+                indices.push_back(vertexStart + 0);
+            }
+        }
+    }
 
 	DrawCall& dc = drawcalls.emplace_back();
 	dc.m_material.m_texture = skyTexture;
@@ -795,7 +793,7 @@ void Level::CreateSkyGeometry()
     Color4 skyTint = GetSkyTintColor(m_levelInfo.m_raw.m_data.skyTint);
     const float baseRepetitions = 4.f;
     Texture* skyTexture = m_levelInfo.m_skyTexture.get();
-    CreateSkyCylinderMesh(m_skyRenderable->m_drawCalls, context, conversion, skyTexture, baseRepetitions, 1.f, skyTint, TransparencyMode::SkyOpaque);
+    CreateSkyCylinderMesh(m_skyRenderable->m_drawCalls, context, conversion, skyTexture, baseRepetitions, 1.f, skyTint, TransparencyMode::SkyOpaque, true);
 
     // Stars
     if (m_levelInfo.m_raw.m_data.amoutOfStars > 0)

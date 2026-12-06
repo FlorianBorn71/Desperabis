@@ -81,6 +81,8 @@ FUTURE(void) RendererDX11::Initialize(ID3D11Device3* device, ID3D11DeviceContext
 
     CD3D11_BUFFER_DESC cbMaterialDesc(sizeof(InstanceMaterialData), D3D11_BIND_CONSTANT_BUFFER);
     ThrowIfFailed(device->CreateBuffer(&cbMaterialDesc, nullptr, &m_constantBufferMaterial));
+    CD3D11_BUFFER_DESC cbFlameAtlasDesc(2 * sizeof(TextureAtlasCBData), D3D11_BIND_CONSTANT_BUFFER);
+    ThrowIfFailed(device->CreateBuffer(&cbFlameAtlasDesc, nullptr, &m_constantBufferFlameAtlas));
 
 #ifdef ENABLE_ADVANCED_RENDERING
     {
@@ -304,6 +306,7 @@ void RendererDX11::Deinitialize()
     m_constantBufferGlobals.Reset();
     m_constantBufferInstance.Reset();
     m_constantBufferMaterial.Reset();
+    m_constantBufferFlameAtlas.Reset();
 	m_vertexShader.Reset();
 	m_pixelShader.Reset();
 	m_textShader.Deinitialize();

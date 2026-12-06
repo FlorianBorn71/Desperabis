@@ -1,15 +1,9 @@
 bugs P0:
-- skybox not high enough in general
-- inside windmills depth artifacts
-- island visibility in Treppenhaus? Also missing wall in crystal ball cutscene
-- remove deph bias: Hedges
-- digging for key with the shovel (L19): Currently cut by ground texture
-
+- Submarine - make easier or mark path
+- No text messages in Release/remove cheats
+- intro song: door not synced with music 
 
 bugs P1:
-- coronas over fire in training
-- corona in room with spiders (training)
-- burning flames are not flickering (not at all in meteor cutscene). Also light color is plain white, should be yellowish
 - when overwriting savegame, the old name appears for a frame after confirmation
 - ground tile with puddle seems lifted
 
@@ -17,14 +11,21 @@ Missing features:
 
 Improvements:
 - look through ceiling when sliding down in cathedral
-- list sounds/effects as enums
 
 Levels to test:
-- Submarine - make easier or mark path
+- Submarine
 
 
 ---------------------------------------------
 Fixed:
+- skybox not high enough in general
+- burning flames are not flickering (not at all in meteor cutscene). Also light color is plain white, should be yellowish
+- coronas over fire in training
+- corona in room with spiders (training)
+- inside windmills depth artifacts
+- island visibility in Treppenhaus? Also missing wall in crystal ball cutscene
+- remove deph bias: Hedges
+- digging for key with the shovel (L19): Currently cut by ground texture
 - no lever sound
 - you can lose the stick in roof scene (gameplay bug in original as well?)
 - health bar sometimes gone (after F2?)

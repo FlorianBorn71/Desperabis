@@ -64,6 +64,7 @@ private:
     ComPtr<ID3D11Buffer> m_constantBufferGlobals;
     ComPtr<ID3D11Buffer> m_constantBufferInstance;
     ComPtr<ID3D11Buffer> m_constantBufferMaterial;
+    ComPtr<ID3D11Buffer> m_constantBufferFlameAtlas;
 #ifdef ENABLE_ADVANCED_RENDERING
     struct WaterShaderConstants
     {

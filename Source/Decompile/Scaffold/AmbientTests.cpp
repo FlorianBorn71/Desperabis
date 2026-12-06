@@ -1,6 +1,7 @@
 #include "BehaviorDispatch.h"
 
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -43,6 +44,9 @@ namespace
         std::size_t loopLength = 0;
         int starts = 0;
         int stops = 0;
+        int musicCreations = 0;
+        float gain = 1.f;
+        float gainAtStart = 1.f;
         bool failMix = false;
         std::vector<bool> indoorChanges;
         std::vector<bool> pauses;
@@ -73,12 +77,25 @@ namespace
         void StartAmbientPlayback() override
         {
             Check(loopLength != 0, "Ambient started before finalization.");
+            gainAtStart = gain;
             ++starts;
         }
         void StopAmbientPlayback() override { ++stops; }
         void SetAmbientPaused(bool value) override { pauses.push_back(value); }
         void SetAmbientIndoor(bool indoors) override { indoorChanges.push_back(indoors); }
-        void SetAmbientGain(float) override {}
+        void SetAmbientGain(float value) override { gain = value; }
+        void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool looping,
+            std::size_t startFrame, std::size_t loopStartFrame) override
+        {
+            Check(!pcm.empty(), "Music requires original PCM data.");
+            if (looping)
+            {
+                Check(startFrame == 0 && loopStartFrame == 215000,
+                    "The museum song must play its opening once and loop from the native 19.501-second offset.");
+            }
+            loopLength = pcm.size();
+            ++musicCreations;
+        }
     };
 
     std::uint32_t Next(std::uint32_t& seed)
@@ -183,6 +200,13 @@ namespace
         std::filesystem::path original;
         bool deferLoad = false;
         bool loadObjects = false;
+        void CompleteDeferredLoad()
+        {
+            const auto request = GetPendingLevelLoad();
+            Check(request.has_value(), "Expected a deferred ambient fixture load.");
+            deferLoad = false;
+            LoadLevel(*request);
+        }
     protected:
         std::vector<std::uint8_t> LoadFile(std::string_view filename) override
         {
@@ -251,6 +275,88 @@ namespace
             "The core must stop old ambient at request time, before an asynchronous provider completes.");
         core.FailLevelLoad(request.id, "Deferred fixture load failed.");
         Check(audio.starts == count + 1, "Failed asynchronous loading must not restart stale ambient.");
+    }
+
+    void TestMuseumMusicDelay(const std::filesystem::path& original)
+    {
+        struct Input final : InputHandler
+        {
+            bool cancel = false;
+            bool IsKeyPressed(InputKey key) override { return cancel && key == InputKey::UiCancelKey; }
+        } input;
+        for (const bool skip : {false, true})
+        {
+            Audio audio;
+            Host core;
+            core.original = original;
+            core.audioHandler = &audio;
+            core.selector = 100;
+            core.behaviorDispatchEnabled = false;
+            core.basicPlayerMovementEnabled = false;
+            core.deferLoad = true;
+            core.StartMuseumIntro();
+            core.UpdateApplication(10, input);
+            Check(audio.starts == 0 && core.levelElapsedTicks == 0,
+                "Loading time must not consume the museum song delay.");
+            core.CompleteDeferredLoad();
+            Check(audio.starts == 0 && audio.musicCreations == 0,
+                "Museum music must not start or be created before its two-second path delay.");
+            core.UpdateApplication(0, input);
+            core.UpdateApplication(1, input);
+            core.UpdateApplication(32.0 / 33, input);
+            Check(core.levelElapsedTicks == 65 && audio.starts == 0,
+                "The museum path must advance for 65 ticks while its song remains delayed.");
+            if (skip)
+            {
+                input.cancel = true;
+                core.UpdateApplication(0, input);
+                input.cancel = false;
+                Check(audio.starts == 1 && audio.musicCreations == 1,
+                    "Skipping the intro must start main-menu music immediately.");
+                const auto starts = audio.starts, creations = audio.musicCreations;
+                core.UpdateApplication(3, input);
+                Check(audio.starts == starts && audio.musicCreations == creations &&
+                    core.GetMenuPage() == MenuPage::MainMenu,
+                    "Leaving the intro before its delay expires must not start stale intro music afterward.");
+                core.StartMuseumIntro();
+                core.UpdateApplication(0, input);
+                core.UpdateApplication(1, input);
+                core.UpdateApplication(32.0 / 33, input);
+                Check(audio.starts == starts && core.levelElapsedTicks == 65,
+                    "Restarting the museum must reset the entire two-second song delay.");
+                core.UpdateApplication(1.0 / 33, input);
+                Check(audio.starts == starts + 1 && audio.musicCreations == creations + 1 &&
+                    audio.gainAtStart == 0.f,
+                    "The restarted intro must begin its own song silently at tick 66.");
+                core.UpdateApplication(1, input);
+                core.screenTransitionsEnabled = true;
+                input.cancel = true;
+                core.UpdateApplication(0, input);
+                input.cancel = false;
+                core.UpdateApplication(0.3, input);
+                Check(std::abs(audio.gain - 1.f / 6) < 0.001f,
+                    "The screen fade must multiply, not replace, the intro music fade-in gain.");
+                core.UpdateApplication(0.3, input);
+                core.UpdateApplication(0.15, input);
+                Check(core.GetMenuPage() == MenuPage::MainMenu && audio.gain == 1.f,
+                    "Skipping during the intro fade must restore main-menu music to full gain.");
+                continue;
+            }
+            core.UpdateApplication(1.0 / 33, input);
+            Check(core.levelElapsedTicks == 66 && audio.starts == 1 && audio.musicCreations == 1 &&
+                audio.gainAtStart == 0.f,
+                "Museum music must start exactly once at zero gain after two seconds.");
+            for (int second = 1; second <= 3; ++second)
+            {
+                core.UpdateApplication(1, input);
+                Check(std::abs(audio.gain - second / 3.f) < 0.001f,
+                    "Museum music must fade linearly to full volume over three seconds.");
+            }
+            core.UpdateApplication(1, input);
+            Check(audio.starts == 1 && audio.musicCreations == 1,
+                "Further intro ticks must not recreate or restart the delayed song.");
+            Check(audio.gain == 1.f, "The intro song must remain at full volume after its fade-in.");
+        }
     }
 
     void TestIndoorRain(Audio& audio, const std::filesystem::path& original)
@@ -453,6 +559,7 @@ int main(int argc, char** argv)
         }
         TestRecipes(audio);
         TestLevelLoading(audio, original);
+        TestMuseumMusicDelay(original);
         TestIndoorRain(audio, original);
         TestPositionalMarkers(original);
         std::cout << "Ambient tests passed: recipes, positional markers, RNG, bounds, original metadata and level lifecycle.\n";

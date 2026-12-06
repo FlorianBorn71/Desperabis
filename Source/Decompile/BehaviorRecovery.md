@@ -147,6 +147,13 @@ upward look cues, and three interaction cues. Its first native pose and
 smoothed camera track are prepared before rendering. Scene 98 has no
 `LEVELS.INF` timed duration.
 
+The modern intro song starts after **66 recorded frames (2 seconds)**, a
+hardcoded author-requested offset for its door-opening sound. This is a port
+sync adjustment, not recovered DOS timing: the 33 Hz path/gameplay rate is
+unchanged. Playback starts at zero gain and fades to full volume over the next
+99 frames (3 seconds), multiplied by any screen-transition audio fade.
+Leaving before the start point cancels the delayed start.
+
 [Native museum evidence](museum-intro-evidence.txt) recovers all three formerly
 unimplemented authored behaviors:
 
@@ -941,8 +948,14 @@ not the museum's looping **MUSIC1**. Native `0000:A67A..A688` guards against
 reloading track 14 and calls `1E48:C379(14)`.
 [Native audio selection evidence](screen-audio-evidence.txt), `0000:06AA..0709`,
 confirms selectors 100/101 -> MUSIC1, 102 -> reuse, and 103..150 -> track
-selector minus 100. Consequently scenes 91 and 96 both use non-looping MUSIC1;
-95 preserves 96's track. No MUSIC2 asset is requested.
+selector minus 100. MUSIC1's native loop point is **215000 PCM bytes/frames**
+(`0x000347D8`, **19.501 seconds** at 11025 Hz): `1E48:C3C6..C3CC` writes
+DS:`F6D2/F6D4`, and `1E48:BBD5..BBDF` restores the stream cursor there at the
+endpoint. Selector 100 plays from zero and repeats after the steps/door opening.
+Selector 101 copies that loop point into the initial cursor, then sets the loop
+point to -1 (`0000:06CC..06E0`). Consequently scenes 91 and 96 both start
+non-looping MUSIC1 at 19.501 seconds; 95 preserves 96's track. No MUSIC2 asset
+is requested. DX11 uses distinct XAudio2 play/loop positions without trimming PCM.
 
 The earlier fade-in visibility issue was not mask depth writing: scene-time freezing
 left the camera-following player light at its initial position. First-person
@@ -4542,7 +4555,8 @@ in all **86400** pixels for each of six camera directions, storm restoration,
 scene cleanup and no blue fallback outside level 95.
 
 Music selector **101** decodes mono unsigned 8-bit, 11025-Hz `MUSIC1.WAV` as a
-non-looping track; selector **102** preserves it across 96 -> 95 without restart.
+non-looping track starting at PCM frame **215000** (19.501 seconds);
+selector **102** preserves it across 96 -> 95 without restart.
 The RIFF parser walks chunk lengths/padding (the original has an extended fmt
 and fact chunk), validates format and data, and submits only owned PCM.
 The DX11 sample embedding generator includes all shipped music tracks

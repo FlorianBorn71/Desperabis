@@ -406,6 +406,15 @@ namespace Desperabis
                     result.objects.reset();
                     return result;
                 }
+                if (loadedLevelNumber == 98 && recordedCutsceneFrame == MuseumIntroMusicDelayTicks)
+                {
+                    RefreshScreenAudio();
+                }
+                else if (loadedLevelNumber == 98 && recordedCutsceneFrame > MuseumIntroMusicDelayTicks &&
+                    recordedCutsceneFrame <= MuseumIntroMusicDelayTicks + MuseumIntroMusicFadeTicks)
+                {
+                    SetScreenAudioGain(screenAudioGain);
+                }
             }
             return result;
         }

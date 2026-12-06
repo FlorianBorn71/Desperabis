@@ -38,6 +38,7 @@ namespace
     {
         int creations = 0, starts = 0, stops = 0;
         bool looping = true;
+        std::size_t startFrame = 0, loopStartFrame = 0;
         float gain = 1.f;
         std::vector<std::uint8_t> music;
         std::vector<std::pair<std::uint8_t, std::uint8_t>> samples;
@@ -47,10 +48,13 @@ namespace
         void PlaySample(std::size_t, std::uint8_t sample, std::uint8_t volume) override
         { samples.emplace_back(sample, volume); }
         void StopAllSamples() override { ++sampleStops; }
-        void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool loop) override
+        void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool loop,
+            std::size_t start, std::size_t loopStart) override
         {
             music = pcm;
             looping = loop;
+            startFrame = start;
+            loopStartFrame = loopStart;
             ++creations;
         }
         void StartAmbientPlayback() override { ++starts; }
@@ -326,26 +330,52 @@ namespace
         Audio audio;
         core.audioHandler = &audio;
         Reject<std::logic_error>([&] { core.CreateAmbientLoop(102); });
-        const std::vector<std::uint8_t> wave{
+        std::vector<std::uint8_t> wave{
             'R','I','F','F',40,0,0,0,'W','A','V','E',
             'f','m','t',' ',16,0,0,0,1,0,1,0,
             0x11,0x2b,0,0,0x11,0x2b,0,0,1,0,8,0,
             'd','a','t','a',4,0,0,0,0,64,128,255
         };
+        wave.resize(44 + 215004, 128);
+        const auto setSize = [&wave](std::size_t offset, std::size_t size)
+        {
+            for (int byte = 0; byte < 4; ++byte)
+            {
+                wave[offset + byte] = static_cast<std::uint8_t>(size >> (8 * byte));
+            }
+        };
+        setSize(4, wave.size() - 8);
+        setSize(40, wave.size() - 44);
         core.musicOverride = wave;
         core.CreateAmbientLoop(101);
-        Check(audio.music == std::vector<std::uint8_t>({0,64,128,255}) && !audio.looping,
-            "Music decoding must pass only the exact PCM data, without RIFF headers.");
+        Check(audio.music == std::vector<std::uint8_t>(wave.begin() + 44, wave.end()) &&
+            !audio.looping && audio.startFrame == 215000,
+            "Ending music must retain exact PCM without RIFF headers and start after the native opening.");
         core.CreateAmbientLoop(102);
         Check(audio.creations == 1, "Music reuse must not allocate a second track.");
         core.CreateAmbientLoop(100);
-        Check(audio.looping && audio.creations == 2, "Music selector100 must retain native looping.");
+        Check(audio.looping && audio.creations == 2 && audio.startFrame == 0 && audio.loopStartFrame == 215000,
+            "Music selector100 must play the opening once, then loop from its native offset.");
         core.musicOverride->pop_back();
         Reject<std::invalid_argument>([&] { core.CreateAmbientLoop(101); });
         core.musicOverride = wave;
         (*core.musicOverride)[22] = 2;
         Reject<std::invalid_argument>([&] { core.CreateAmbientLoop(101); });
+        wave.resize(48);
+        setSize(4, wave.size() - 8);
+        setSize(40, wave.size() - 44);
+        core.musicOverride = wave;
+        Reject<std::invalid_argument>([&] { core.CreateAmbientLoop(101); });
         Check(audio.creations == 2, "Invalid music must not reach the audio backend.");
+        for (const int level : {91, 96})
+        {
+            Host ending(assets);
+            Audio endingAudio;
+            ending.audioHandler = &endingAudio;
+            ending.StartLevel(static_cast<std::int16_t>(level));
+            Check(endingAudio.starts == 1 && !endingAudio.looping && endingAudio.startFrame == 215000,
+                "Both gamepart ending cutscenes must start MUSIC1 after its steps/door opening, without looping.");
+        }
         Host recording(assets);
         recording.recordingOverride = recording.Read("LEVEL\\DEMO6.KOO");
         (*recording.recordingOverride)[8] = 1;
@@ -478,9 +508,14 @@ namespace
         museum.audioHandler = &audio;
         museum.screenTransitionsEnabled = true;
         museum.StartLevel(98);
-        Check(museum.lastMusic == "SAMP\\MUSIC1.WAV" && audio.looping && audio.gain == 0,
-            "The museum must start its own looping MUSIC1 under the initial black fade.");
+        Check(audio.creations == 0 && audio.starts == 0,
+            "The museum must keep MUSIC1 delayed under the initial black fade.");
         museum.UpdateApplication(0.6, input);
+        museum.UpdateApplication(0.6, input);
+        for (int second = 0; second < 5; ++second) { museum.UpdateApplication(1, input); }
+        Check(museum.lastMusic == "SAMP\\MUSIC1.WAV" && audio.looping && audio.gain == 1.f &&
+            audio.starts == 1 && audio.startFrame == 0 && audio.loopStartFrame == 215000,
+            "The museum must finish its delayed fade-in and repeat MUSIC1 without its opening.");
         input.cancelPressed = true;
         museum.UpdateApplication(1.0 / 33, input);
         input.cancelPressed = false;
@@ -512,7 +547,11 @@ namespace
         ending.screenTransitionsEnabled = true;
         ending.StartLevel(96);
         ending.UpdateApplication(0.6, input);
-        for (int tick = 0; tick < 498; ++tick) { ending.Tick({1,1}, input); }
+        ending.UpdateApplication(0.6, input);
+        for (int tick = 0; tick < 498; ++tick)
+        {
+            if (ending.Tick({1,1}, input).status == GameTickStatus::LevelEnded) { break; }
+        }
         ending.UpdateApplication(0.3, input);
         Check(ending.GetLoadedLevelNumber() == 96 && endingAudio.gain > 0.49f && endingAudio.gain < 0.51f,
             "Natural recorded-cutscene completion must fade music before loading the epilogue.");
@@ -520,6 +559,7 @@ namespace
         Check(ending.GetLoadedLevelNumber() == 95 && endingAudio.gain == 0 &&
             endingAudio.creations == 1 && endingAudio.starts == 1 && endingAudio.stops == 0,
             "Selector 102 must retain the existing ending voice at black rather than restart its track.");
+        ending.UpdateApplication(0.6, input);
         ending.UpdateApplication(0.6, input);
         Check(endingAudio.gain == 1 && endingAudio.creations == 1,
             "The epilogue must restore gain on the same ending track.");
@@ -529,6 +569,7 @@ namespace
         death.audioHandler = &deathAudio;
         death.screenTransitionsEnabled = true;
         death.StartLevel(50);
+        death.UpdateApplication(0.6, input);
         death.UpdateApplication(0.6, input);
         death.ApplyPlayerLifeDelta(-death.playerLife);
         death.UpdateApplication(1, input);

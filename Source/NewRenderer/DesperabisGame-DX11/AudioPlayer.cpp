@@ -194,6 +194,7 @@ void AudioPlayer::BeginAmbientLoopCreation(std::size_t capacityFrames)
     StopAmbientPlayback();
     m_ambientPcm.swap(pcm);
     m_ambientLoopLength = 0;
+    m_ambientPlayBegin = m_ambientLoopBegin = 0;
     m_buildingAmbient = true;
     m_loopAmbient = true;
     m_ambientIndoors = false;
@@ -250,6 +251,13 @@ void AudioPlayer::StartAmbientPlayback()
     XAUDIO2_BUFFER buffer{};
     buffer.AudioBytes = static_cast<UINT32>(m_ambientLoopLength);
     buffer.pAudioData = m_ambientPcm.data();
+    buffer.PlayBegin = static_cast<UINT32>(m_ambientPlayBegin);
+    buffer.PlayLength = static_cast<UINT32>(m_ambientLoopLength - m_ambientPlayBegin);
+    if (m_loopAmbient)
+    {
+        buffer.LoopBegin = static_cast<UINT32>(m_ambientLoopBegin);
+        buffer.LoopLength = static_cast<UINT32>(m_ambientLoopLength - m_ambientLoopBegin);
+    }
     buffer.LoopCount = m_loopAmbient ? XAUDIO2_LOOP_INFINITE : 0;
     buffer.Flags = XAUDIO2_END_OF_STREAM;
     CheckAudioResult(voice->SubmitSourceBuffer(&buffer), "Ambient loop submission");
@@ -285,16 +293,23 @@ void AudioPlayer::SetAmbientGain(float gain)
     m_ambientGain = gain;
 }
 
-void AudioPlayer::CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool looping)
+void AudioPlayer::CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool looping,
+    std::size_t startFrame, std::size_t loopStartFrame)
 {
     if (pcm.empty() || pcm.size() > XAUDIO2_MAX_BUFFER_BYTES)
     {
         throw std::invalid_argument("Music PCM must fit a nonempty XAudio2 buffer.");
     }
+    if (startFrame >= pcm.size() || loopStartFrame >= pcm.size() || (looping && loopStartFrame < startFrame))
+    {
+        throw std::invalid_argument("Music playback and loop positions must fit the PCM playback range.");
+    }
     auto owned = pcm;
     StopAmbientPlayback();
     m_ambientPcm.swap(owned);
     m_ambientLoopLength = m_ambientPcm.size();
+    m_ambientPlayBegin = startFrame;
+    m_ambientLoopBegin = loopStartFrame;
     m_buildingAmbient = false;
     m_loopAmbient = looping;
     m_ambientIndoors = false;

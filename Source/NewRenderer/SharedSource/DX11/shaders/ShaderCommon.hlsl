@@ -209,6 +209,15 @@ float3 ApplyFog(float3 currentColor, float fogCoord)
 #define STRETCHMODE_Sprite 1
 #define STRETCHMODE_StretchedLine 2
 #define STRETCHMODE_Flame 3
+
+uint FlameHash(uint value)
+{
+    value ^= value >> 16;
+    value *= 0x7feb352d;
+    value ^= value >> 15;
+    value *= 0x846ca68b;
+    return value ^ (value >> 16);
+}
 #define STRETCHMODE_CameraBillboard 4
 
 
@@ -231,6 +240,8 @@ PixelShaderInput vs_main(VertexShaderInput In)
     int posIndex = In.positionIndexAndMode[0];
     int otherPosIndex = In.positionIndexAndMode[1];
     int stretchMode = In.positionIndexAndMode[2];
+    uint atlasFrame = 0;
+    float2 textureUV = In.uv0;
 
     // model position 1 and 2 (pos 2 is for stretched lines)
     float3 inPosition = positionBuffer[posIndex + VertexOfs].xyz;
@@ -321,13 +332,17 @@ PixelShaderInput vs_main(VertexShaderInput In)
     else //if (stretchMode == STRETCHMODE_Flame)
     {
         float fireIntensity = Transparency;
-        float factor = 50.f + (float)posIndex * 4;
-        float randomTime = (float)(posIndex * 11 + VertexOfs) + fireIntensity * fireIntensity * factor;
+        uint seed = FlameHash((uint)(posIndex + VertexOfs));
+        uint step = (uint)floor(CurrentTime.x * 18.f + (seed & 255u) / 256.f);
+        uint variant = (step + (seed >> 8)) & 3u;
+        atlasFrame = variant & 1u;
+        if ((variant & 2u) != 0) { textureUV.x = 1.f - textureUV.x; }
 
         float2 cornerSelect = float2(In.stretchParams.x, In.uv0.y); // uv.y is never flipped, for u we need the incomming stretch param
         float spriteScale = In.stretchParams.y * UniformScale;
-        spriteScale *= (1 + 0.5*sin(randomTime)) * fireIntensity; // flickering scale
-        float2 spriteCorner = lerp(TextureAtlas[0].spriteCorners.xy, TextureAtlas[0].spriteCorners.zw, cornerSelect);
+        float randomSize = (FlameHash(seed ^ step) & 0xffffu) / 65535.f;
+        spriteScale *= (0.5f + randomSize) * fireIntensity;
+        float2 spriteCorner = lerp(TextureAtlas[atlasFrame].spriteCorners.xy, TextureAtlas[atlasFrame].spriteCorners.zw, cornerSelect);
         float2 spriteOfs = spriteCorner * spriteScale;
         float3 up = mul(float4(0, -1, 0, 0), WorldViewMat).xyz;
         float3 right = normalize(cross(viewPos.xyz, up));
@@ -365,7 +380,7 @@ PixelShaderInput vs_main(VertexShaderInput In)
         Out.color = float4(0, 5, 0, 1);
     }
 #endif
-    Out.uv0 = In.uv0 * TextureAtlas[0].textureAtlasData.xy + TextureAtlas[0].textureAtlasData.zw;
+    Out.uv0 = textureUV * TextureAtlas[atlasFrame].textureAtlasData.xy + TextureAtlas[atlasFrame].textureAtlasData.zw;
     // Set the render target array index.
     Out.viewId = idx;
     Out.worldPosition.xyz = worldSpacePos.xyz;

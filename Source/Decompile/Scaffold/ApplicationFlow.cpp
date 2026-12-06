@@ -396,9 +396,17 @@ namespace Desperabis
         return true;
     }
 
+    float GameContext::GetMuseumIntroMusicGain() const
+    {
+        if (loadedLevelNumber != 98 || !cutscenePlaying) { return 1.f; }
+        if (recordedCutsceneFrame <= MuseumIntroMusicDelayTicks) { return 0.f; }
+        return static_cast<float>(std::min(recordedCutsceneFrame - MuseumIntroMusicDelayTicks,
+            MuseumIntroMusicFadeTicks)) / MuseumIntroMusicFadeTicks;
+    }
+
     void GameContext::SetScreenAudioGain(float gain)
     {
-        if (audioHandler && ambientPlaybackActive) { audioHandler->SetAmbientGain(gain); }
+        if (audioHandler && ambientPlaybackActive) { audioHandler->SetAmbientGain(gain * GetMuseumIntroMusicGain()); }
         screenAudioGain = gain;
     }
 
@@ -419,7 +427,14 @@ namespace Desperabis
         {
             if (storyPageIndex < storyPageAudio.size()) { selector = storyPageAudio[storyPageIndex]; }
         }
-        else if (menuPage == MenuPage::Gameplay) { selector = levelAmbientSound; }
+        else if (menuPage == MenuPage::Gameplay)
+        {
+            if (loadedLevelNumber == 98 && cutscenePlaying && recordedCutsceneFrame < MuseumIntroMusicDelayTicks)
+            {
+                return;
+            }
+            selector = levelAmbientSound;
+        }
         else if (!hasActiveGame && (menuPage == MenuPage::MainMenu || menuPage == MenuPage::AlternateMainMenu))
         {
             // 0000:A681 selects MUSIC14; returning from a pause menu must not restart level audio.
@@ -437,7 +452,7 @@ namespace Desperabis
         }
         CreateAmbientLoop(*selector);
         if (*selector == 1) { audioHandler->SetAmbientIndoor(playerIndoors); }
-        audioHandler->SetAmbientGain(screenAudioGain);
+        audioHandler->SetAmbientGain(screenAudioGain * GetMuseumIntroMusicGain());
         if (*selector != 102) { audioHandler->StartAmbientPlayback(); }
         ambientPlaybackPaused = false;
         ambientPlaybackActive = true;

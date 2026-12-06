@@ -1418,6 +1418,126 @@ namespace
         std::cout << "Distorted sphere: full-scene horizontal/vertical inversion, outward sample spread, authored mask darkening, atlas equivalence, fresh copies, clipping, depth, aspect scaling and both weapon banks passed.\n";
     }
 
+    void CheckBurningFlameVariants(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
+    {
+        Texture atlas;
+        atlas.m_width = 32;
+        atlas.m_height = 16;
+        atlas.SetDefaultParams();
+        TextureLoadingContext data;
+        for (int y = 0; y < 16; ++y)
+        {
+            for (int x = 0; x < 32; ++x)
+            {
+                constexpr Color4 colors[]{{255,0,0,255}, {0,255,0,255}, {0,0,255,255}, {255,255,0,255}};
+                data.m_rgbaData.push_back(colors[x / 8]);
+            }
+        }
+        renderer.CreateTexture(atlas, data);
+        struct RestoreFrames
+        {
+            Texture* frames[2];
+            Texture saved[2];
+            ~RestoreFrames() { for (int i = 0; i < 2; ++i) { *frames[i] = saved[i]; } }
+        } restore{{AssetManager::Instance().GetFlameTexture(0), AssetManager::Instance().GetFlameTexture(1)},
+            {*AssetManager::Instance().GetFlameTexture(0), *AssetManager::Instance().GetFlameTexture(1)}};
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& frame = *restore.frames[i];
+            frame.m_runtime = atlas.m_runtime;
+            frame.m_runtimeHighres.reset();
+            frame.m_atlasData = {0.5f, 1.f, i * 0.5f, 0.f};
+            frame.m_spriteData = {{-32,-32}, {32,32}};
+        }
+        ModelLoadingContext positions;
+        positions.m_vertexPos = {{-0.6f,0,0,1}, {0.6f,0,0,1}};
+        ModelConversionContext mesh(positions);
+        mesh.m_numPositions = 2;
+        mesh.m_vertices.emplace_back().SetTextured(0, {255,255,255,0}, {0,0});
+        mesh.m_vertices.emplace_back().SetTextured(1, {255,255,255,0}, {1,0});
+        mesh.m_sortedIndices = {0,1,0};
+        Renderable cloud;
+        cloud.m_numPositions = 2;
+        cloud.m_runtime = renderer.CreateModelBuffers(mesh);
+        RenderableInstance instance(&cloud);
+        instance.m_fireIntensity = 1.f;
+        instance.m_uniformScale = 6.f;
+        Target target(device, 256, 128);
+        renderer.ReInitialize(target.colorView.Get(), target.depthView.Get(), target.viewport);
+        Camera camera;
+        Matrix4 projection, transform;
+        projection.CreateOrthographic(3.f, 1.5f, 0.01f, 10.f);
+        transform.SetTranslation(Vector(0,0,2));
+        camera.SetProjectionMatrix(projection);
+        camera.SetCameraTransformMatrix(transform);
+        VisibilityResult visible;
+        visible.m_mainCamera = &camera;
+        visible.m_visibleInstances.m_burningInstances.push_back({&instance, 0});
+        visible.m_visibleInstances.m_visibleTransparencyTypes = TransparencyModeMask::AdditiveBit;
+        visible.m_fogFalloff = 0;
+        RenderingSettings settings;
+        ProfilingStats stats;
+        const auto render = [&](double time)
+        {
+            renderer.SetCurrentTime(time);
+            const float black[]{0,0,0,1};
+            context->ClearRenderTargetView(target.colorView.Get(), black);
+            context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+            renderer.RenderSceneElements(visible, settings, stats);
+            return target.Pixels(device, context);
+        };
+        std::array<bool, 4> seen{};
+        std::vector<int> areas;
+        bool independent = false;
+        for (int step = 0; step < 12; ++step)
+        {
+            const double time = (step + 0.1) / 18;
+            const auto pixels = render(time);
+            Check(render(time) == pixels, "Paused burning flames must retain their exact frame, mirror and random size.");
+            const auto withinStep = render(time + 0.02);
+            int variants[2]{};
+            for (int flame = 0; flame < 2; ++flame)
+            {
+                int counts[2][4]{};
+                int area = 0;
+                const int center = flame == 0 ? 77 : 179;
+                for (int y = 0; y < 128; ++y)
+                {
+                    for (int x = flame * 128; x < (flame + 1) * 128; ++x)
+                    {
+                        const int index = y * 256 + x;
+                        if (flame == 0)
+                        {
+                            Check(pixels[index] == withinStep[index],
+                                "Burning-flame size and UV selection must hold between animation steps, not scale smoothly.");
+                        }
+                        const auto pixel = pixels[index];
+                        const int r = pixel & 255, g = (pixel >> 8) & 255, b = (pixel >> 16) & 255;
+                        const int color = r > 80 && g < 40 && b < 40 ? 0 :
+                            g > 80 && r < 40 && b < 40 ? 1 :
+                            b > 80 && r < 40 && g < 40 ? 2 :
+                            r > 80 && g > 80 && b < 40 ? 3 : -1;
+                        if (color >= 0) { ++counts[x < center ? 0 : 1][color]; ++area; }
+                    }
+                }
+                const int left = static_cast<int>(std::max_element(counts[0], counts[0] + 4) - counts[0]);
+                const int right = static_cast<int>(std::max_element(counts[1], counts[1] + 4) - counts[1]);
+                Check(counts[0][left] > 10 && counts[1][right] > 10,
+                    "Flame variant tests must sample visible pixels from both sides of each atlas frame.");
+                variants[flame] = left == 0 && right == 1 ? 0 : left == 2 && right == 3 ? 1 :
+                    left == 1 && right == 0 ? 2 : left == 3 && right == 2 ? 3 : -1;
+                Check(variants[flame] >= 0, "Flames must sample one complete atlas frame, optionally mirrored, without atlas bleed.");
+                if (flame == 0) { seen[variants[flame]] = true; areas.push_back(area); }
+            }
+            independent |= variants[0] != variants[1];
+        }
+        Check(std::all_of(seen.begin(), seen.end(), [](bool value) { return value; }) && independent &&
+            *std::max_element(areas.begin(), areas.end()) > *std::min_element(areas.begin(), areas.end()) * 1.5f,
+            "Burning flames must cycle all four frame/mirror variants with independent offsets and substantial stepped size flicker.");
+        renderer.SetCurrentTime(0);
+        std::cout << "Burning flames: both atlas frames, both horizontal mirrors, independent phases, stepped sizes and paused pixels passed.\n";
+    }
+
     void CheckVignette(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
     {
         for (const auto& size : {std::pair<UINT,UINT>{64,48}, {120,64}, {48,96}})
@@ -4619,6 +4739,56 @@ namespace
         std::cout << "Forest skyline: " << holes << " sky-through-cutout pixels, " << trees << " preserved tree pixels.\n";
         Check(holes > 100 && trees > 100,
             "The original tree skyline must reveal the sky through its black cutouts while preserving solid trees.");
+        const int extendedTriangles = backgroundGeometry.m_drawCalls.front().m_primitiveCount;
+        backgroundGeometry.m_drawCalls.front().m_primitiveCount = extendedTriangles / 2;
+        Check(render(false, true) == background,
+            "Adding the upper sky band must leave every original horizon-view pixel unchanged.");
+        projection.CreateProjection(1.5f, 15.f * Math::Pi / 180.f, 0.01f, 100.f);
+        camera.SetProjectionMatrix(projection);
+        const float diagonal = std::sqrt(0.5f);
+        transform.Create(Vector(0,0,0), Vector(1,0,0,0),
+            Vector(0,diagonal,diagonal,0), Vector(0,-diagonal,diagonal,0));
+        camera.SetCameraTransformMatrix(transform);
+        const auto oldHighView = render(false, true);
+        backgroundGeometry.m_drawCalls.front().m_primitiveCount = extendedTriangles;
+        const auto extendedHighView = render(false, true);
+        int addedSkyPixels = 0;
+        for (std::size_t pixel = 0; pixel < oldHighView.size(); ++pixel)
+        {
+            if ((oldHighView[pixel] & 0xffffff) == 0)
+            {
+                addedSkyPixels += (extendedHighView[pixel] & 0xffffff) != 0;
+            }
+            else
+            {
+                Check(extendedHighView[pixel] == oldHighView[pixel],
+                    "The mirrored extension must join the original sky without modifying its lower band.");
+            }
+        }
+        Check(addedSkyPixels > 1000,
+            "Looking upward must reveal actual sky pixels where the original cylinder ended.");
+        const auto* mesh = sky->GetRenderable()->GetNativeRuntimeObj<NativeModelMeshObjectDX11>();
+        const auto vertices = ReadBuffer<ModelVertex>(device, context, mesh->m_vertexBuffer.Get());
+        const auto positions = ReadBuffer<VertexPosition>(device, context, mesh->m_positionBuffer.Get());
+        const int columns = extendedTriangles / 4 + 1;
+        const int upperStart = columns * 2;
+        for (int column = 0; column < columns; ++column)
+        {
+            const auto& lowerTop = vertices[column * 2];
+            const auto& lowerBottom = vertices[column * 2 + 1];
+            const auto& upperTop = vertices[upperStart + column * 2];
+            const auto& upperBottom = vertices[upperStart + column * 2 + 1];
+            Check(upperBottom.TexCoord.x == lowerTop.TexCoord.x &&
+                upperBottom.TexCoord.y == lowerTop.TexCoord.y &&
+                upperTop.TexCoord.x == lowerBottom.TexCoord.x &&
+                upperTop.TexCoord.y == lowerBottom.TexCoord.y,
+                "Every added sky quad must vertically mirror the original texture with identical seam UVs.");
+            const auto& seam = positions[lowerTop.PositionIndex];
+            const auto& upperSeam = positions[upperBottom.PositionIndex];
+            Check(seam.x == upperSeam.x && seam.y == upperSeam.y && seam.z == upperSeam.z,
+                "The sky extension must share the original top ring exactly, without geometric cracks.");
+        }
+        std::cout << "Sky extension: " << addedSkyPixels << " added upward-view pixels, unchanged horizon and mirrored seam UVs.\n";
     }
 
     void CheckIslandVisibility(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context, int level)
@@ -5620,9 +5790,10 @@ namespace
         renderer.ReInitialize(target.colorView.Get(), target.depthView.Get(), target.viewport);
         RenderingSettings settings;
         ProfilingStats stats;
+        std::vector<PackedLightSourceParams> burningLights;
         const auto renderLight = [&]
         {
-            visible.m_visibileLights.clear();
+            visible.m_visibileLights = burningLights;
             for (const auto& source : scene.GetLightSources())
             {
                 PackedLightSourceParams packed;
@@ -5650,6 +5821,36 @@ namespace
         Desperabis::HandlePlayerObjectInteraction(core.worldObjects[5], core);
         Check(renderLight() == dark && !scene.GetObjectPresentation(5),
             "Picking up original gold must remove its GPU lighting on the very next frame.");
+        FlameScene burningScene;
+        FORCE_WAIT(burningScene.CreateScene());
+        auto burner = std::make_shared<RenderableInstance>(&receiver);
+        burner->SetTranslation(position);
+        burningScene.AddRenderableInstance(burner);
+        DefaultVisibilityContext burningVisibility;
+        for (const float intensity : {0.4f, 1.f})
+        {
+            burner->m_fireIntensity = intensity;
+            VisibilityResult collected;
+            burningVisibility.ComputeResultFor(&camera, &burningScene, collected, settings, VisibilitySettings{}, stats);
+            Check(collected.m_visibileLights.size() == 1,
+                "Burning instances must contribute their implicit dynamic light.");
+            burningLights = collected.m_visibileLights;
+            const auto warm = renderLight();
+            const auto brightest = *std::max_element(warm.begin(), warm.end(), [](auto a, auto b)
+            {
+                return (a & 255) < (b & 255);
+            });
+            std::cout << "Burning light at " << intensity << ": peak RGB " << (brightest & 255) << ", "
+                << ((brightest >> 8) & 255) << ", " << ((brightest >> 16) & 255) << ".\n";
+            const auto orangePixels = std::count_if(warm.begin(), warm.end(), [](auto pixel)
+            {
+                const int red = pixel & 255, green = (pixel >> 8) & 255, blue = (pixel >> 16) & 255;
+                return red > 20 && red > green * 1.3f && green > blue * 1.5f;
+            });
+            Check(orangePixels > 100,
+                "Burning-object light must illuminate a white receiver orange rather than pale cream at different strengths.");
+        }
+        burningLights.clear();
         ApplicationUi ui;
         class Input final : public Desperabis::InputHandler
         {
@@ -7183,14 +7384,15 @@ namespace
         WallLevel river;
         river.Build(forestAssets->GetLevelInfo(), riverGeometry, riverObjects);
         Vector riverCenter = Level::DespToPos(100 * riverColumn + 150, -200, 4050 - 100 * riverRow);
-        const auto renderRiver = [&](WallLevel& drawn, const Desperabis::RawGameObject& front)
+        const auto renderRiver = [&](WallLevel& drawn, const Desperabis::RawGameObject& front, bool inclined = false)
         {
             drawn.UpdateFront(front);
             Camera camera;
             Matrix4 projection, transform;
             projection.CreateOrthographic(130.f * DespToFloat, 130.f * DespToFloat, 0.01f, 30.f);
-            transform.Create(Vector(riverCenter.GetX(), riverCenter.GetY() + 300.f * DespToFloat, riverCenter.GetZ()),
-                Vector(0, -static_cast<float>(Math::Pi * 0.5), 0));
+            transform.Create(Vector(riverCenter.GetX(), riverCenter.GetY() + 300.f * DespToFloat,
+                riverCenter.GetZ() + (inclined ? 300.f * DespToFloat : 0.f)),
+                Vector(0, -static_cast<float>(Math::Pi * (inclined ? 0.25 : 0.5)), 0));
             camera.SetProjectionMatrix(projection);
             camera.SetCameraTransformMatrix(transform);
             RenderingSettings waterSettings;
@@ -7341,6 +7543,7 @@ namespace
         for (const auto& instance : fireInstances) { fireBuffers.push_back(instance->GetRenderable()->m_runtime); }
         Texture* fireLightmap = &fire.Lightmap();
         const auto lightmapBefore = fireLightmap->m_runtime;
+        renderer.SetCurrentTime(0);
         const auto unburnt = renderRiver(fire, {});
         Desperabis::GameContext fireCore;
         fireCore.level = &fireGeometry;
@@ -7365,6 +7568,23 @@ namespace
         fireSave.Build(meteorAssets->GetLevelInfo(), fireGeometry, std::vector<byte>(54));
         Check(renderRiver(fireSave, {}) == burnt,
             "Saved burnt geometry must render identically to a runtime-updated surface.");
+        const auto flameBaseline = renderRiver(fire, {}, true);
+        for (const double time : {0.125, 0.25, 0.5})
+        {
+            renderer.SetCurrentTime(time);
+            const auto animated = renderRiver(fire, {}, true);
+            std::size_t changingPixels = 0;
+            for (std::size_t i = 0; i < animated.size(); ++i)
+            {
+                changingPixels += animated[i] != flameBaseline[i];
+            }
+            std::cout << "Meteor flame animation at " << time << ": " << changingPixels << " changing pixels.\n";
+            Check(changingPixels > 100,
+                "Fixed-intensity meteor terrain flames must animate from renderer time without gameplay-state changes.");
+            Check(renderRiver(fire, {}, true) == animated && renderRiver(fireSave, {}, true) == animated,
+                "Paused flame time must be stable, and saved terrain must animate identically to live terrain.");
+        }
+        renderer.SetCurrentTime(0);
         for (std::size_t i = 0; i < fireInstances.size(); ++i)
         {
             Check(fire.Walls()[i] == fireInstances[i] &&
@@ -7380,6 +7600,10 @@ namespace
         Check(fire.SynchronizeSurfaceTiles(stridedSurfaces.data(), 50, 40, 53) == 1 &&
             renderRiver(fire, {}) == unburnt,
             "Strided surface restoration must remove the fire overlay and restore original pixels.");
+        renderer.SetCurrentTime(0.5);
+        Check(renderRiver(fire, {}) == unburnt,
+            "Renderer time must not animate restored non-burning meteor terrain.");
+        renderer.SetCurrentTime(0);
         for (const byte selector : { byte(30), byte(31) })
         {
             stridedSurfaces[riverRow * 53 + riverColumn] = selector;
@@ -10095,6 +10319,53 @@ namespace
         CheckNativeObjectRotations();
         static_assert(LevelScene::ObjectSlotCount == std::tuple_size_v<decltype(Desperabis::GameContext::worldObjects)>);
         {
+            LevelScene training(50);
+            training.m_createGameObjects = false;
+            training.m_createMapIcons = false;
+            FORCE_WAIT(training.CreateScene());
+            for (const int slot : {25,26,27})
+            {
+                auto authored = training.m_level->GetRawGameObjects().at(slot - 2);
+                const auto original = authored;
+                auto instance = std::make_shared<RenderableInstance>();
+                training.m_level->ApplyRenderProperties(instance, authored);
+                const auto origin = instance->GetTransform().GetTranslation();
+                FlameScene comparison;
+                const auto unchanged = GamePlay::CreateObjectPresentation(comparison, 49, slot, authored, instance.get());
+                Check(unchanged && comparison.GetLightSources().size() == 1,
+                    "Training fire fixtures must exercise the ordinary sprite light path.");
+                PackedLightSourceParams ordinaryLight{}, ordinaryCorona{};
+                comparison.GetLightSources().front()->FillLightParams(ordinaryLight);
+                comparison.GetLightSources().front()->FillCoronaParams(ordinaryCorona);
+                training.UpdateObjectPresentation(slot, authored, instance.get());
+                const auto light = training.GetLightSources().back();
+                for (int tick = 0; tick < 3; ++tick)
+                {
+                    training.UpdateObjectPresentation(slot, authored, instance.get());
+                    PackedLightSourceParams corona{}, illumination{};
+                    light->FillCoronaParams(corona);
+                    light->FillLightParams(illumination);
+                    std::cout << "Training fire " << slot << ": origin " << origin.GetX() << ", " << origin.GetY()
+                        << ", " << origin.GetZ() << "; corona " << corona.PositionAndRadius.x << ", "
+                        << corona.PositionAndRadius.y << ", " << corona.PositionAndRadius.z
+                        << "; original corona Y " << ordinaryCorona.PositionAndRadius.y
+                        << "; light Y " << illumination.PositionAndRadius.y << "/" << ordinaryLight.PositionAndRadius.y << ".\n";
+                    Check(light->FillCoronaParams(corona) && light->FillLightParams(illumination) &&
+                        std::abs(corona.PositionAndRadius.x - origin.GetX()) < 0.00001f &&
+                        std::abs(corona.PositionAndRadius.y - origin.GetY()) < 0.00001f &&
+                        std::abs(corona.PositionAndRadius.z - origin.GetZ()) < 0.00001f &&
+                        ordinaryCorona.PositionAndRadius.y > corona.PositionAndRadius.y &&
+                        corona.PositionAndRadius.w == ordinaryCorona.PositionAndRadius.w &&
+                        std::abs(illumination.PositionAndRadius.y - ordinaryCorona.PositionAndRadius.y) <= 3.f * DespToFloat &&
+                        illumination.PositionAndRadius.w == ordinaryLight.PositionAndRadius.w,
+                        "All three training coronas must center on their fire origins, retaining corona size and illumination height.");
+                    Check(instance->GetTransform().GetTranslation().GetY() == origin.GetY() &&
+                        std::memcmp(original.m_rawBytes, authored.m_rawBytes, sizeof(authored.m_rawBytes)) == 0,
+                        "Centering fire coronas must not move fire sprites or change native damage/save records.");
+                }
+            }
+        }
+        {
             RawGameObject head{};
             head.m_rawShorts[4] = static_cast<int16_t>(GamePlay::BehaviorType::WitchHead);
             head.m_rawShorts[14] = 3;
@@ -10871,6 +11142,7 @@ int main(int argc, char* argv[])
         const auto items = OriginalItems();
         CheckTextControls(font);
         CheckStoryBook(renderer, device.Get(), context.Get(), *level, font, *hud);
+        CheckBurningFlameVariants(renderer, device.Get(), context.Get());
         CheckVignette(renderer, device.Get(), context.Get());
         CheckSmoothPolygonNormals(renderer, device.Get(), context.Get());
         CheckPrimitiveSortingDepth(renderer, device.Get(), context.Get());

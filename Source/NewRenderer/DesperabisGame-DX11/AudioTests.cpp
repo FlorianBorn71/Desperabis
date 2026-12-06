@@ -240,6 +240,23 @@ public:
         audio.SetAmbientGain(0.5f);
         Check(std::abs(measure() - fullVolumeRms * 0.1f) < fullVolumeRms * 0.03f,
             "Screen fades must multiply, not replace, user music volume.");
+        auto introThenSilence = audio.GetSamplePcm(1);
+        const auto loopStart = introThenSilence.size();
+        introThenSilence.resize(loopStart * 2, 128);
+        audio.SetAmbientGain(1.f);
+        audio.SetSettingsVolumes(0.f, 1.f);
+        audio.CreateMusicPlayback(introThenSilence, false, loopStart, loopStart);
+        audio.StartAmbientPlayback();
+        Check(measure() < fullVolumeRms * 0.03f,
+            "A nonzero initial music position must skip the audible opening immediately.");
+        audio.CreateMusicPlayback(introThenSilence, true, 0, loopStart);
+        audio.StartAmbientPlayback();
+        Check(measure() > fullVolumeRms * 0.9f, "The initial music opening must remain audible.");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        Check(measure() < fullVolumeRms * 0.03f, "The music must reach its silent repeating section.");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        Check(measure() < fullVolumeRms * 0.03f,
+            "Looping must repeat only the selected section, not replay the audible opening.");
         Reject<std::invalid_argument>([&] { audio.SetSettingsVolumes(-1.f, 1.f); });
         Reject<std::invalid_argument>([&] { audio.SetSettingsVolumes(1.f, std::numeric_limits<float>::quiet_NaN()); });
     }
@@ -428,8 +445,11 @@ public:
         audio.StartAmbientPlayback();
         Reject<std::invalid_argument>([&] { audio.CreateMusicPlayback({}, false); });
         std::vector<byte> music(1024, 128);
+        Reject<std::invalid_argument>([&] { audio.CreateMusicPlayback(music, false, music.size()); });
+        Reject<std::invalid_argument>([&] { audio.CreateMusicPlayback(music, true, 0, music.size()); });
+        Reject<std::invalid_argument>([&] { audio.CreateMusicPlayback(music, true, 512, 256); });
         audio.SetAmbientIndoor(true);
-        audio.CreateMusicPlayback(music, false);
+        audio.CreateMusicPlayback(music, false, 512);
         music.clear();
         Check(audio.m_ambientPcm.size() == 1024 && !audio.m_loopAmbient && !audio.m_buildingAmbient &&
             !audio.m_ambientIndoors,
@@ -437,7 +457,8 @@ public:
         audio.StartAmbientPlayback();
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
         audio.m_ambientVoice->GetState(&state);
-        Check(state.BuffersQueued == 0, "Non-looping music must finish without restarting.");
+        Check(state.BuffersQueued == 0,
+            "Non-looping music must finish without restarting.");
         const auto completedSamples = state.SamplesPlayed;
         audio.SetAmbientPaused(true);
         audio.SetAmbientPaused(false);
@@ -448,7 +469,8 @@ public:
         audio.BeginAmbientLoopCreation(2048);
         audio.CopyAmbient(1, 0);
         audio.EndAmbientLoopCreation(1024);
-        Check(audio.m_loopAmbient, "Regular ambience must restore looping after non-looping music.");
+        Check(audio.m_loopAmbient && audio.m_ambientPlayBegin == 0 && audio.m_ambientLoopBegin == 0,
+            "Regular ambience must restore full-buffer looping after offset music.");
         audio.StartAmbientPlayback();
     }
 

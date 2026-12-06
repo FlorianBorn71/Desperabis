@@ -14,8 +14,17 @@ The final closed cover retains its slow four-second fade-out. Main-menu
 fade-in always takes the normal 0.15 seconds, including after death and the final book.
 Environmental ambience waits until gameplay, not its preceding book text.
 The opening Part-1 book/castle uses MUSIC20; the main menu after the museum uses
-MUSIC14 once. Cutscene/death transitions fade ambient/music with the picture,
-while inventory navigation leaves the current track running. An active game's
+MUSIC14 once.
+The museum's intro song starts two seconds (66 cutscene ticks) after its path
+begins, a hardcoded audio offset for the song's door-opening cue. Gameplay and
+camera timing are unchanged; leaving early cancels the delayed start. It starts
+silently and fades to full volume over three seconds (99 ticks), combined with
+the existing screen-transition audio gain.
+It plays the steps/door opening only once, then loops from native PCM frame
+215000 (19.501 seconds). The two gamepart endings (91/96) start MUSIC1 at that
+same offset and play without looping; 95 retains 96's playback.
+Cutscene/death transitions fade ambient/music with the picture, while inventory
+navigation leaves the current track running. An active game's
 main menu and its submenus pause the ambient/music voice without discarding
 its buffer; gameplay resumes from the same playback position.
 Incoming gameplay executes one native tick while the screen is still fully
@@ -23,6 +32,20 @@ black; the host synchronizes objects, updates the scene/camera and renders
 that frame before fade-in progresses. Gameplay, including automatic slope
 movement and cutscenes, continues throughout fade-in. Transition input stays
 consumed, and loading stalls are not replayed as warm-up time.
+The burning-vertex flame overlay uses an 18-step/second sequence of both flame
+frames and their horizontal mirrors, with hashed per-vertex offsets and stepped
+random sizes. Both frames retain their atlas mappings and sprite dimensions.
+Intensity controls flame strength, not its animation clock. Fixed-intensity
+meteor terrain animates without changing native surface flags; paused world
+time freezes the frame, mirror and size.
+Implicit burning-object, puddle and terrain lights use the held torch's warm
+orange tint rather than pale cream, retaining their existing intensity and radius.
+The three training fire coronas (level 50, slots 25–27) are centered on their
+fire sprite origins instead of raised above them. Their illumination height,
+corona size and native damage volumes are unchanged.
+The authored sky backdrop has a second cylindrical band above its original
+top edge, using the same texture vertically mirrored at the seam. The original
+band, skyline and stars remain unchanged; the extension shares the sky draw call.
 World rendering uses the existing grid/island visibility collector: only the
 current camera/player island is shown, including after teleporting. Disconnected
 outdoor islands are hidden too. Static geometry retains its authored island

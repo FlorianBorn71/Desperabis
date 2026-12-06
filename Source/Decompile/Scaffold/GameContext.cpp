@@ -4128,9 +4128,13 @@ namespace Desperabis
                 offset = start + padded;
             }
             if (!format || !data) { throw std::invalid_argument("Music is missing PCM format or sample data."); }
+            constexpr std::size_t musicOneLoopStart = 215000;
+            const auto loopStart = music == 1 ? musicOneLoopStart : std::size_t{0};
+            if (loopStart >= data->second) { throw std::invalid_argument("Music is shorter than its native loop offset."); }
             audioHandler->CreateMusicPlayback(
                 {bytes.begin() + data->first, bytes.begin() + data->first + data->second},
-                environment != 101 && environment != 114);
+                environment != 101 && environment != 114,
+                environment == 101 ? loopStart : 0, loopStart);
             musicAmbientLoaded = true;
             return;
         }

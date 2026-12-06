@@ -65,7 +65,7 @@ namespace
         void StopAmbientPlayback() override { ++ambientStops; }
         void SetAmbientPaused(bool) override {}
         void SetAmbientGain(float) override {}
-        void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool) override
+        void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool, std::size_t, std::size_t) override
         { ++musicCreations; music = pcm; }
     };
 

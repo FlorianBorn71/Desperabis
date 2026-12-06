@@ -309,17 +309,33 @@ namespace
         float m_intensity = 0.f;
     };
 
+    class TrainingFireLight final : public FlickeringLight
+    {
+    public:
+        explicit TrainingFireLight(Scene* scene) : FlickeringLight(scene) {}
+        bool FillCoronaParams(PackedLightSourceParams& dst) const override
+        {
+            const bool active = LightSource::FillCoronaParams(dst);
+            dst.PositionAndRadius.y -= m_heightOffset;
+            return active;
+        }
+    };
+
     class ObjectLightContext final : public ObjectPresentationContext
     {
     public:
-        ObjectLightContext(GamePlay::BehaviorType behavior, std::shared_ptr<LightSource> light, bool electricImpact)
+        ObjectLightContext(GamePlay::BehaviorType behavior, std::shared_ptr<LightSource> light, bool electricImpact,
+            bool centeredCorona = false)
             : m_behavior(behavior), m_light(std::move(light)), m_electricImpact(electricImpact),
+              m_centeredCorona(centeredCorona),
               m_originalCoronaSize(m_light->GetCoronaSize()) {}
 
         bool Matches(const RawGameObject& object) const override
         {
             return GamePlay::PropertyAccessorBase(object).GetBehaviorType() == m_behavior &&
                 IsElectricImpact(object) == m_electricImpact &&
+                (!m_centeredCorona || (GamePlay::PropertyAccessorBase(object).GetModelId() == 6 &&
+                    GamePlay::IsSpriteDisplayType(GamePlay::PropertyAccessorBase(object).GetDisplayType()))) &&
                 (m_behavior != GamePlay::BehaviorType::FlyingArrow || IsDragonFireball(object));
         }
 
@@ -374,6 +390,7 @@ namespace
         GamePlay::BehaviorType m_behavior;
         std::shared_ptr<LightSource> m_light;
         bool m_electricImpact;
+        bool m_centeredCorona;
         float m_originalCoronaSize;
     };
 }
@@ -486,6 +503,8 @@ std::shared_ptr<ObjectPresentationContext> GamePlay::CreateObjectPresentation(
         return context;
     }
     std::shared_ptr<LightSource> light;
+    const bool centeredCorona = levelIndex == 50 && slot >= 25 && slot <= 27 &&
+        properties.GetModelId() == 6 && IsSpriteDisplayType(properties.GetDisplayType());
     switch (behavior)
     {
     case BehaviorType::NeonLights:
@@ -494,7 +513,8 @@ std::shared_ptr<ObjectPresentationContext> GamePlay::CreateObjectPresentation(
         light->SetCoronaSize(0.f);
         break;
     case BehaviorType::LightSource:
-        light = std::make_shared<FlickeringLight>(&scene);
+        if (centeredCorona) { light = std::make_shared<TrainingFireLight>(&scene); }
+        else { light = std::make_shared<FlickeringLight>(&scene); }
         light->SetColor(IsElectricImpact(object) ? Color4{70,210,255} : Color4{255,240,180}, 2.f);
         light->SetCoronaColorMod(IsElectricImpact(object) ? Color4{255,255,255} : Color4{255,220,140});
         light->SetRadius(140.f * DespToFloat);
@@ -529,7 +549,7 @@ std::shared_ptr<ObjectPresentationContext> GamePlay::CreateObjectPresentation(
     default:
         return {};
     }
-    auto context = std::make_shared<ObjectLightContext>(behavior, light, IsElectricImpact(object));
+    auto context = std::make_shared<ObjectLightContext>(behavior, light, IsElectricImpact(object), centeredCorona);
     context->Update(object, instance);
     scene.AddLightSource(light);
     return context;

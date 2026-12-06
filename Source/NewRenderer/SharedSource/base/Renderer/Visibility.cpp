@@ -107,7 +107,7 @@ void DefaultVisibilityContext::DetermineVisibleInstances(VisibilityResult& resul
 			{
 				return;
 			}
-			Color4 col = { 255,230,180,255 };
+			Color4 col = { 255,160,50,255 };
 			float f = inst->m_fireIntensity;
 			float intensity = f * 2.f * (0.7f + 0.4f * sinf(f * 111.f) + 0.15f * sinf(f * 261.f) + 0.07f * cosf(f * 391.f));
 			PackedLightSourceParams& lightEntry = result.m_visibileLights.emplace_back();
