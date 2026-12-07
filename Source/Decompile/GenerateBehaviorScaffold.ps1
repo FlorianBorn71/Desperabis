@@ -177,6 +177,7 @@ if ($caseValues.Count -ne 187 -or $caseValues -notcontains 65535 -or $caseValues
 }
 $rows = [System.Collections.Generic.List[object]]::new()
 foreach ($value in @(@($names.Keys) + $caseValues | Sort-Object -Unique)) {
+    if ($value -in @(213, 214)) { continue } # Modern-only submarine effects.
     $trace = Trace-Selector $value
     $name = $names[$value]
     if ($value -eq 65535) { $name = 'DisabledSentinel' }
@@ -249,6 +250,8 @@ foreach ($enumName in $enumTypes.Keys) {
     $gameEnums.Add(('    enum class {0} : {1}' -f $enumName, $enumTypes[$enumName]))
     $gameEnums.Add('    {')
     if ($enumName -eq 'BehaviorType') {
+        $gameEnums.Add('        SubmarineNavigationHint = 213, // Modern-only route marker; no DOS behavior.')
+        $gameEnums.Add('        UnderwaterMistParticle = 214, // Modern-only suspended point cloud.')
         $comments = @{}
         foreach ($match in [regex]::Matches($enumBlock.Groups[1].Value,
             '(?m)^\s*\w+\s*=\s*(\d+)\s*,[ \t]*(//[^\r\n]*)?')) {

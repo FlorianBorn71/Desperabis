@@ -92,6 +92,81 @@ namespace
             "Removing a museum fixture must immediately retire its light.");
     }
 
+    void CheckSubmarineNavigationHints()
+    {
+        LevelScene scene(32);
+        Desperabis::RawGameObject hint{};
+        hint.health = 1000;
+        hint.behavior = Desperabis::BehaviorType::SubmarineNavigationHint;
+        hint.behaviorParameter = 2;
+        hint.displayType = Desperabis::DisplayType::Hidden;
+        hint.posX = 1150;
+        hint.posY = -151;
+        hint.posZ = 1050;
+        ::RawGameObject raw{};
+        const auto synchronize = [&]
+        {
+            Desperabis::EncodeGameObject(hint, raw.m_rawBytes, sizeof(raw.m_rawBytes));
+            scene.UpdateObjectPresentation(142, raw);
+        };
+        synchronize();
+        Check(scene.GetLightSources().size() == 1, "An invisible navigation hint must still own a light.");
+        const auto light = scene.GetLightSources().front();
+        PackedLightSourceParams low{}, high{}, corona{};
+        Check(light->FillLightParams(low) && light->FillCoronaParams(corona) &&
+            low.ColorAndPadding.z > low.ColorAndPadding.y && low.ColorAndPadding.y > low.ColorAndPadding.x * 3 &&
+            corona.ColorAndPadding.z > corona.ColorAndPadding.x * 3 &&
+            corona.PositionAndRadius.w <= 15.f * DespToFloat &&
+            std::abs(low.PositionAndRadius.y - hint.posY * DespToFloat) < 0.001f,
+            "The fairy must provide cyan illumination and a smaller cyan corona.");
+        hint.blendWeightOrSpriteOpacity = 128;
+        hint.posX += 18;
+        synchronize();
+        light->FillLightParams(high);
+        Check(high.ColorAndPadding.z > low.ColorAndPadding.z &&
+            scene.GetLightSources().front() == light &&
+            high.PositionAndRadius.x > Level::DespToPos(hint.posX, hint.posY, hint.posZ).GetX() + 6.f * DespToFloat &&
+            light->FillCoronaParams(corona) && corona.PositionAndRadius.x == high.PositionAndRadius.x,
+            "Guide travel and fairy sway must update the same light and corona without replacing them.");
+        const auto anchor = Level::DespToPos(hint.posX, hint.posY, hint.posZ);
+        bool swayed = false, bobbed = false;
+        float largestFlicker = 0.f, previousBrightness = low.ColorAndPadding.z;
+        for (int phase = 4; phase < 512; phase += 4)
+        {
+            hint.blendWeightOrSpriteOpacity = static_cast<std::int16_t>(phase);
+            synchronize();
+            light->FillLightParams(high);
+            light->FillCoronaParams(corona);
+            const auto x = std::abs(high.PositionAndRadius.x - anchor.GetX());
+            const auto y = std::abs(high.PositionAndRadius.y - anchor.GetY());
+            const auto z = std::abs(high.PositionAndRadius.z - anchor.GetZ());
+            swayed |= x > 6.f * DespToFloat && z > 4.f * DespToFloat;
+            bobbed |= y > 5.f * DespToFloat;
+            Check(x <= 12.01f * DespToFloat && y <= 10.01f * DespToFloat && z <= 8.01f * DespToFloat &&
+                high.ColorAndPadding.z > 0.f &&
+                corona.PositionAndRadius.x == high.PositionAndRadius.x &&
+                corona.PositionAndRadius.y == high.PositionAndRadius.y &&
+                corona.PositionAndRadius.z == high.PositionAndRadius.z,
+                "The fairy must hover locally around its waypoint, with its corona and light moving together.");
+            largestFlicker = (std::max)(largestFlicker, std::abs(high.ColorAndPadding.z - previousBrightness));
+            previousBrightness = high.ColorAndPadding.z;
+        }
+        Check(swayed && bobbed && largestFlicker > low.ColorAndPadding.z * 0.08f,
+            "The fairy must bob vertically, sway sideways and flicker faster than its slow pulse.");
+        light->Update(5.0);
+        PackedLightSourceParams paused{};
+        light->FillLightParams(paused);
+        Check(paused.ColorAndPadding.z == high.ColorAndPadding.z &&
+            paused.PositionAndRadius.x == high.PositionAndRadius.x &&
+            paused.PositionAndRadius.y == high.PositionAndRadius.y &&
+            paused.PositionAndRadius.z == high.PositionAndRadius.z,
+            "Renderer time alone must not advance paused fairy motion or flickering.");
+        hint.health = 0;
+        synchronize();
+        Check(scene.GetLightSources().empty() && !scene.GetObjectPresentation(142),
+            "Consuming a hint must immediately retire its light and corona.");
+    }
+
     void CheckPresentationRecovery()
     {
         class RecoveryScene final : public Scene
@@ -2658,6 +2733,33 @@ namespace
             }
         } core;
         core.StartLevel(32);
+        Desperabis::RawGameObject mist{};
+        mist.behavior = Desperabis::BehaviorType::UnderwaterMistParticle;
+        mist.health = 1000;
+        mist.modelId = 39;
+        mist.modelAnim = 3;
+        mist.animFrame = mist.modelFrame2 = 2;
+        mist.displayType = Desperabis::DisplayType::VectorBrightness0;
+        ::RawGameObject mistRaw{};
+        auto mistInstance = std::make_shared<RenderableInstance>(nullptr, 0);
+        for (const int opacity : {0,10,20,40,100,0})
+        {
+            mist.blendWeightOrSpriteOpacity = static_cast<std::int16_t>(opacity);
+            Desperabis::EncodeGameObject(mist, mistRaw.m_rawBytes, sizeof(mistRaw.m_rawBytes));
+            scene.m_level->ApplyRenderProperties(mistInstance, mistRaw);
+            scene.UpdateObjectPresentation(143, mistRaw, mistInstance.get());
+            Check(mistInstance->GetRenderable() && mistInstance->GetRenderable()->m_numPositions > 0 &&
+                mistInstance->GetRenderable() == mistInstance->GetBlendTargetRenderable() &&
+                !mistInstance->GetMaterialOverrides().empty(),
+                "Underwater mist must reuse the original point cloud without morphing between frames.");
+            for (const auto& material : mistInstance->GetMaterialOverrides())
+            {
+                Check(material.m_transparencyType == TransparencyMode::AlphaBlended && !material.m_applyLighting &&
+                    std::abs(material.m_opacity - (std::min)(opacity,20) * 0.01f) < 0.00001f,
+                    "Every mist material must be unlit, alpha blend, fade through zero and clamp opacity to twenty percent.");
+            }
+        }
+        scene.RemoveObjectPresentation(143);
         auto* cracks = scene.m_level->GetLevelInfo().GetModelAnim(2)->GetModel(2, 0);
         Check(cracks->m_numPolygons == 54, "The original growing-crack frame must contain fifty-four authored lines.");
         const auto modelBytes = FORCE_GET(FileManager::Instance().ReadDataFuture(
@@ -11098,20 +11200,184 @@ namespace
     }
 }
 
+namespace
+{
+    void ProfileOutdoorLevels(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context,
+        ID3D11InfoQueue* info)
+    {
+        class Host final : public Desperabis::GameContext
+        {
+            std::vector<std::uint8_t> LoadFile(std::string_view filename) override
+            {
+                return FORCE_GET(FileManager::Instance().ReadDataFuture(FileManager::Instance().FilenameToNative(
+                    std::wstring(filename.begin(), filename.end()))));
+            }
+            void LoadLevel(const Desperabis::LevelLoadRequest& request) override
+            {
+                Desperabis::LevelLoadData data;
+                LoadLevelGeometry(request.levelNumber, data);
+                LoadLevelObjects(request.levelNumber, data);
+                InitializeLevelPlayerSpawn(data);
+                CompleteLevelLoad(request.id, std::move(data));
+            }
+            void OnObjectUpdateFailed(int, Desperabis::BehaviorType, std::string_view error) override
+            {
+                throw std::runtime_error(std::string(error));
+            }
+        };
+        class Input final : public Desperabis::InputHandler
+        {
+            bool IsKeyPressed(Desperabis::InputKey) override { return false; }
+        } input;
+        std::cout << "Outdoor offscreen hardware profile, 120 measured frames after 10 warmup frames; milliseconds/frame.\n"
+            "level,core,geometry-sync,object-sync,scene-update,visibility,render-submit,gpu-wait,draws\n";
+        for (const int number : {30,19,24,25})
+        {
+            Host core;
+            core.StartNewGame(2);
+            core.StartLevel(static_cast<std::int16_t>(number));
+            LevelScene scene(number);
+            scene.m_createGameObjects = false;
+            scene.m_createMapIcons = false;
+            FORCE_WAIT(scene.CreateScene());
+            std::array<RenderableInstancePtr, 166> instances{};
+            std::array<::RawGameObject, 166> previous{};
+            std::array<bool, 166> behaviorCreated{};
+            Target image(device, 640, 360);
+            renderer.ReInitialize(image.colorView.Get(), image.depthView.Get(), image.viewport);
+            const auto camera = renderer.GetOrCreateCamera();
+            Matrix4 projection;
+            projection.CreateProjection(640.f / 360.f, Math::Pi / 3.f, 0.01f, 500.f);
+            camera->SetProjectionMatrix(projection);
+            DefaultVisibilityContext visibility;
+            VisibilityResult visible;
+            RenderingSettings settings;
+            ProfilingStats stats{};
+            std::array<double, 7> totals{};
+            double draws = 0;
+            ComPtr<ID3D11Query> completed;
+            const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
+            CheckHr(device->CreateQuery(&query, &completed));
+            const auto discardedBefore = info ? info->GetNumMessagesDiscardedByMessageCountLimit() : 0;
+            if (info) { info->ClearStoredMessages(); }
+            for (int frame = 0; frame < 130; ++frame)
+            {
+                auto start = std::chrono::steady_clock::now();
+                const auto measure = [&](std::size_t stage)
+                {
+                    const auto end = std::chrono::steady_clock::now();
+                    if (frame >= 10) { totals[stage] += std::chrono::duration<double, std::milli>(end - start).count(); }
+                    start = end;
+                };
+                Check(core.Tick({1,1}, input).status == Desperabis::GameTickStatus::Advanced,
+                    "Outdoor profiling must advance gameplay.");
+                measure(0);
+                Check(ApplicationUi::SynchronizeLevelGeometry(*scene.m_level, *core.level,
+                    [](const char*, const char* error) { throw std::runtime_error(error); }),
+                    "Outdoor geometry synchronization must succeed.");
+                measure(1);
+                for (int slot = 1; slot <= 165; ++slot)
+                {
+                    ::RawGameObject raw{};
+                    raw.m_level = scene.m_level;
+                    raw.m_objectNumber = slot;
+                    Desperabis::EncodeGameObject(core.GetObjectRenderState(slot), raw.m_rawBytes, 54);
+                    raw.m_rawShorts[24] = 0;
+                    if (raw == previous[slot]) { continue; }
+                    if (!GamePlay::PropertyAccessorBase(raw).Isvalid())
+                    {
+                        scene.RemoveObjectPresentation(slot);
+                        if (instances[slot]) { scene.RemoveRenderableInstance(instances[slot]); instances[slot].reset(); }
+                        previous[slot] = raw;
+                        continue;
+                    }
+                    const bool first = !instances[slot];
+                    if (first) { instances[slot] = std::make_shared<RenderableInstance>(); }
+                    scene.m_level->ApplyRenderProperties(instances[slot], raw);
+                    scene.UpdateObjectPresentation(slot, raw, instances[slot].get());
+                    const auto behavior = GamePlay::PropertyAccessorBase(raw).GetBehaviorType();
+                    if (behavior == GamePlay::BehaviorType::Moon && instances[slot]->GetRenderable() &&
+                        instances[slot]->m_materialOverride.size() == 1)
+                    {
+                        GamePlay::ConvertToMoon(*instances[slot], raw);
+                    }
+                    if (first) { scene.AddRenderableInstance(instances[slot]); instances[slot]->UpdateGlobalBounds(); }
+                    else { scene.AssignFireAnimations(*instances[slot]); }
+                    if (!behaviorCreated[slot] && behavior != GamePlay::BehaviorType::Moon)
+                    {
+                        LevelGameObject object(&scene, raw);
+                        object.m_renderInst = instances[slot];
+                        FORCE_WAIT(GamePlay::CreateObjectBehavior(scene, object, raw));
+                        behaviorCreated[slot] = true;
+                    }
+                    previous[slot] = raw;
+                }
+                measure(2);
+                scene.Update(1.0 / 33.0);
+                const auto view = core.GetPlayerCamera();
+                const float yaw = static_cast<float>((frame / 30) % 4) * Math::Pi * 0.5f;
+                const Vector backward(std::sin(yaw), 0, std::cos(yaw), 0);
+                Matrix4 transform;
+                transform.Create(Level::DespToPos(view.position[0], view.position[1], view.position[2]),
+                    Vector(0,1,0,0).GetCross(backward), Vector(0,1,0,0), backward);
+                camera->SetCameraTransformMatrix(transform);
+                measure(3);
+                visibility.ComputeResultFor(camera.get(), &scene, visible, settings, VisibilitySettings{}, stats);
+                measure(4);
+                renderer.RenderSceneElements(visible, settings, stats);
+                measure(5);
+                context->End(completed.Get());
+                context->Flush();
+                HRESULT ready;
+                while ((ready = context->GetData(completed.Get(), nullptr, 0, 0)) == S_FALSE) { SwitchToThread(); }
+                CheckHr(ready);
+                measure(6);
+                if (frame >= 10) { draws += stats.m_numDrawCalls; }
+            }
+            std::cout << number;
+            for (const auto total : totals) { std::cout << ',' << total / 120; }
+            std::cout << ',' << draws / 120 << std::endl;
+            if (info)
+            {
+                const auto messages = info->GetNumStoredMessages();
+                std::cout << "D3D diagnostics: " << messages << " stored, "
+                    << info->GetNumMessagesDiscardedByMessageCountLimit() - discardedBefore << " discarded.\n";
+                for (UINT64 index = 0; index < messages; ++index)
+                {
+                    SIZE_T size = 0;
+                    CheckHr(info->GetMessage(index, nullptr, &size));
+                    std::vector<std::uint8_t> storage(size);
+                    auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
+                    CheckHr(info->GetMessage(index, message, &size));
+                    if (index < 5) { std::cout << "D3D " << message->ID << ": " << message->pDescription << '\n'; }
+                    Check(message->ID != D3D11_MESSAGE_ID_DEVICE_DRAW_CONSTANT_BUFFER_TOO_SMALL,
+                        "Outdoor shaders must receive a sufficiently large constant buffer.");
+                    Check(message->Severity != D3D11_MESSAGE_SEVERITY_ERROR &&
+                        message->Severity != D3D11_MESSAGE_SEVERITY_CORRUPTION,
+                        "Outdoor profiling must not emit D3D errors.");
+                }
+            }
+        }
+    }
+}
+
 int main(int argc, char* argv[])
 {
     try
     {
         ComPtr<ID3D11Device> baseDevice;
         ComPtr<ID3D11DeviceContext> baseContext;
-        CheckHr(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_DEBUG,
+        const bool profile = argc >= 2 && std::string_view(argv[1]) == "--profile-outdoors";
+        const bool validate = !profile || (argc >= 3 && std::string_view(argv[2]) == "--d3d-debug");
+        CheckHr(D3D11CreateDevice(nullptr, profile ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
+            nullptr, validate ? D3D11_CREATE_DEVICE_DEBUG : 0,
             nullptr, 0, D3D11_SDK_VERSION, &baseDevice, nullptr, &baseContext));
         ComPtr<ID3D11Device3> device;
         ComPtr<ID3D11DeviceContext3> context;
         ComPtr<ID3D11InfoQueue> info;
         CheckHr(baseDevice.As(&device));
         CheckHr(baseContext.As(&context));
-        CheckHr(baseDevice.As(&info));
+        if (validate) { CheckHr(baseDevice.As(&info)); }
         Target initial(device.Get(), 360, 240);
         FileManagerBuiltIn files;
         NullPhysicsModule physics;
@@ -11127,6 +11393,23 @@ int main(int argc, char* argv[])
         RendererDX11 renderer;
         FORCE_WAIT(renderer.Initialize(device.Get(), context.Get(), initial.colorView.Get(), initial.depthView.Get(), initial.viewport));
         FORCE_WAIT(AssetManager::Instance().Initialize());
+        if (argc >= 2 && std::string_view(argv[1]) == "--submarine-guide-only")
+        {
+            CheckSubmarineNavigationHints();
+            AssetManager::Instance().Deinitialize();
+            renderer.Deinitialize();
+            files.Deinitialize();
+            std::cout << "PASS: Moving submarine guide light/corona placement, pulse, pause and removal.\n";
+            return 0;
+        }
+        if (profile)
+        {
+            ProfileOutdoorLevels(renderer, device.Get(), context.Get(), info.Get());
+            AssetManager::Instance().Deinitialize();
+            renderer.Deinitialize();
+            files.Deinitialize();
+            return 0;
+        }
         auto* level = FORCE_GET(AssetManager::Instance().LoadLevel(11));
         const auto hud = FORCE_GET(AssetManager::Instance().LoadAsset<TextureAnim>(L"ANIMS\\AMA_ANI.AN2"));
         Font font;
@@ -11174,6 +11457,7 @@ int main(int argc, char* argv[])
         CheckEnemyModels(renderer, device.Get(), context.Get());
         CheckPresentationRecovery();
         CheckMuseumNeon();
+        CheckSubmarineNavigationHints();
         CheckEndingActorVisibility();
         CheckVillageCloudReveal(renderer, device.Get(), context.Get());
         CheckFinalLevelMorphs(renderer, device.Get(), context.Get());
@@ -12269,6 +12553,8 @@ int main(int argc, char* argv[])
             std::vector<byte> storage(size);
             auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
             CheckHr(info->GetMessage(i, message, &size));
+            Check(message->ID != D3D11_MESSAGE_ID_DEVICE_DRAW_CONSTANT_BUFFER_TOO_SMALL,
+                "Atlas buffers must satisfy the shared ordinary/flame vertex shader layout.");
             if (message->Severity == D3D11_MESSAGE_SEVERITY_ERROR || message->Severity == D3D11_MESSAGE_SEVERITY_CORRUPTION)
             {
                 throw std::runtime_error(message->pDescription);

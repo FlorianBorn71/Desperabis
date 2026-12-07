@@ -194,6 +194,8 @@ namespace Desperabis
         TutorialTrigger = 210,
         CrystalBallTableInCutScene = 211, // for the crystal ball
         SkullInCutScene = 212, // the skull in the crystal ball
+        SubmarineNavigationHint = 213, // Modern-only route marker; no DOS behavior.
+        UnderwaterMistParticle = 214, // Modern-only suspended point cloud.
         IntroCredits = 255,
         Behavior_300 = 300,
         DisabledSentinel = 65535,

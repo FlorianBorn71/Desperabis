@@ -1,7 +1,33 @@
 # Desperabis Game (DX11)
 
 Standalone DX11 host with core-owned nonblocking gameplay, inventory and a
-first-pass main menu. Startup uses the core's `StartMuseumIntro` for the
+first-pass main menu.
+Fresh submarine-level loads add one cyan underwater-fairy guide, leaving
+twenty-two ordinary dynamic slots. Its finer route follows the annotated
+reference curve with native hull clearance, taking the wider initial opening,
+crossing north of the southern buoy and looping west after the hidden tunnel
+switch before reaching the gate. Within 500 DOS units of the submarine, the
+guide quickly flies in a straight line to the next waypoint, continuing ahead
+while still within that distance. It disappears only within 120 units of the
+final point beyond the gate. It starts about 495 units ahead of the moored
+submarine, with a smaller corona, subtle flickering and gentle vertical/sideways
+hovering. Hovering is presentation-only and freezes with the saved pulse when
+paused. Route points live
+outside the original object table; the one guide saves its progress and pulse.
+Loading a save without a guide never adds one; saves with the old stationary
+lights consolidate them to one guide near the first remaining light.
+Older moving guides rebase to the nearest point on the corrected route. This is a
+modern navigation aid, not original DOS behavior; excess cosmetic submarine
+particles are skipped when the shared pool is full.
+While riding, Enter/interaction targets the submarine directly so nearby
+contacts cannot steal its steering pulse after a collision.
+Forward submarine dust is replaced with suspended underwater point clouds,
+spawned 90..160 DOS units ahead of the view. They use the existing point
+models unlit, without morphing or gravity, with a 1.1-second fade-in and a total
+lifetime of about 2.7 seconds at no more than 20% opacity. World-space placement provides relative motion
+as the submarine passes them. Progress survives saves; emissions are skipped
+when the ordinary object pool is full. Other native dust/debris is unchanged.
+Startup uses the core's `StartMuseumIntro` for the
 level-98 museum tour; Escape skips it and returns to the main menu.
 `StartEndingBookPreview` remains available for inspecting the rigid closing
 cover without replaying the ending cutscene. Ordinary paper turns retain
@@ -297,6 +323,9 @@ blue creates a visible nearby pool while red/green retain surface detail. Normal
 the original steady white light, 1.5 multiplier and 600-unit radius. Surfacing restores
 normal white lighting; entering water again automatically restores blue lighting.
 Other scene lights are unchanged.
+The occupied submarine uses its original 1600-unit headlight radius, letting
+the fairy illuminate the route ahead while retaining its blue color, base multiplier 4.5 and six-second
+pulse. Ordinary swimming still uses the short 220-unit radius.
 `LevelScene` retains the typed `PlayerLight` created by `Level::PopulateScene`,
 so the host changes its mode directly without RTTI or searching scene lights.
 Clearing the scene releases that reference. Light color, radius and pulse tuning
@@ -514,15 +543,39 @@ msbuild Source\NewRenderer\DesperabisGame-DX11\ApplicationUiTests.vcxproj /p:Con
 .\Source\NewRenderer\DesperabisGame-DX11\x64\Debug\ApplicationUiTests\ApplicationUiTests.exe
 ```
 
+Append `--submarine-guide-only` to run just the guide's moving light/corona,
+pulse, pause and removal checks.
+
 They render original key/medicine and cheat-weapon pictures at native, wide
 and portrait sizes, verify natural-size hand artwork, horizontal mirroring,
 palette-state changes, both chapters' resource/model banks, native text metrics,
 health-caption separation at all tested aspect ratios, the health meter's bounds, cache stability and
 shared-material isolation, and check for D3D11 error/corruption messages.
+They also reject undersized constant-buffer warnings. Ordinary DX11 atlas
+buffers supply two entries to match the shared vertex shader's flame-frame
+addressing; entry 0 contains the ordinary texture and entry 1 is zeroed.
+This prevents per-draw warning floods without disabling Debug validation.
 An optional output BMP path captures the native-size inventory for inspection:
 `ApplicationUiTests.exe <output.bmp>`. Core behavior is covered by CTest's
 `application-update` and existing `application-flow`, `game-runtime`,
 `weapon-sequences` and `player-health` tests.
+
+An opt-in outdoor profiler uses offscreen hardware rendering at 640x360,
+without opening or controlling a game window:
+
+```powershell
+.\Source\NewRenderer\DesperabisGame-DX11\x64\Debug\ApplicationUiTests\ApplicationUiTests.exe --profile-outdoors --d3d-debug
+.\Source\NewRenderer\DesperabisGame-DX11\x64\Debug\ApplicationUiTests\ApplicationUiTests.exe --profile-outdoors
+.\Source\NewRenderer\DesperabisGame-DX11\x64\Release\ApplicationUiTests\ApplicationUiTests.exe --profile-outdoors
+```
+
+It profiles original levels 30, 19, 24 and 25 at their starting positions,
+looking in four directions. After ten warm-up frames it averages 120 frames,
+separating core ticks, geometry/object synchronization, scene updates,
+visibility, render submission and GPU completion waits. Compare runs
+sequentially; these are diagnostic phase timings, not windowed/vsync FPS.
+`--d3d-debug` enables the validation layer and reports its messages; the game
+itself continues to enable that layer automatically in Debug.
 
 ### World integration
 

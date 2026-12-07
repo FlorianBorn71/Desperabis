@@ -7,6 +7,16 @@ namespace Desperabis
 {
     InteractionResult UpdatePlayerInteraction(GameContext& context, InputHandler& input)
     {
+        if (context.controlledVehicleSlot != 0 && input.IsKeyPressed(InputKey::InteractionKey))
+        {
+            auto& vehicle = context.worldObjects.at(context.controlledVehicleSlot);
+            if (vehicle.health > 0 && vehicle.behavior == BehaviorType::Submarine &&
+                vehicle.doorLockOrGroupBitmask > 0)
+            {
+                context.playerCollisionSlot = context.controlledVehicleSlot;
+                return HandlePlayerObjectInteraction(vehicle, context);
+            }
+        }
         context.playerCollisionSlot = context.FindPlayerCollision();
         if (context.playerCollisionSlot == 0)
         {

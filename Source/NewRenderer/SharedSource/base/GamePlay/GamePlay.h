@@ -221,6 +221,8 @@ namespace GamePlay
         ForceWeaponSelection = 206,
         WitchMouthAnimation = 209,
         IntroCredits = 255,
+        SubmarineNavigationHint = 213, // Modern-only route marker.
+        UnderwaterMistParticle = 214, // Modern-only suspended point cloud.
     };
 
     enum class CollisionType

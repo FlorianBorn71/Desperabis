@@ -167,6 +167,49 @@ namespace Desperabis
                 AxisOverlaps(source.posY, candidate.posY, source.collisionRadiusY, candidate.collisionRadiusY) &&
                 AxisOverlaps(source.posZ, candidate.posZ, source.collisionRadiusXZ, candidate.collisionRadiusXZ);
         }
+
+        struct SubmarineRoutePoint
+        {
+            std::int16_t x, z;
+            std::int16_t reach = 500;
+        };
+
+        constexpr SubmarineRoutePoint SubmarineRoute[]{
+            {1950,2250}, {1850,2125}, {1800,2000}, {1750,1875},
+            {1700,1750}, {1650,1625}, {1600,1500}, {1550,1400},
+            {1450,1325}, {1350,1250}, {1275,1175}, {1225,1100},
+            {1175,1000}, {1150,900}, {1150,800}, {1200,700},
+            {1300,650}, {1450,625}, {1600,625}, {1750,625},
+            {1900,625}, {2050,625}, {2200,600}, {2350,625},
+            {2500,675}, {2650,725}, {2800,750}, {2950,750},
+            {3100,750}, {3250,775}, {3400,775}, {3550,800},
+            {3700,850}, {3800,925}, {3850,1050}, {3900,1200},
+            {3900,1350}, {3950,1500}, {4000,1650}, {4050,1800},
+            {4100,1950}, {4125,2100}, {4175,2250}, {4150,2250}, {4150,2375},
+            {4125,2525}, {4100,2625}, {3975,2750}, {3900,2850},
+            {3825,3000}, {3775,3125}, {3700,3250}, {3550,3250},
+            {3400,3250}, {3250,3250}, {3100,3250}, {3050,3250},
+            {2900,3250}, {2750,3250}, {2625,3250}, {2550,3300},
+            {2500,3400}, {2500,3500}, {2550,3600}, {2675,3625},
+            {2800,3600}, {2925,3550}, {3025,3550}, {3050,3600},
+            {3050,3725}, {3050,3830,120}
+        };
+
+        RawGameObject MakeSubmarineNavigationHint(std::size_t waypoint, const Level& terrain,
+            std::int16_t repeatHeight)
+        {
+            const auto& point = SubmarineRoute[waypoint];
+            RawGameObject hint{};
+            hint.behavior = BehaviorType::SubmarineNavigationHint;
+            hint.behaviorParameter = 2;
+            hint.health = 1000;
+            hint.displayType = DisplayType::Hidden;
+            hint.posX = point.x;
+            hint.posZ = point.z;
+            hint.posY = WrapSignedWord(GetTerrainHeight(terrain, repeatHeight, point.x, 0, point.z) + 45);
+            hint.itemValue = static_cast<std::int16_t>(waypoint);
+            return hint;
+        }
     }
 
     GameContext::GameContext() { menuCursorY = GetMenuCursorTargetY(); }
@@ -529,6 +572,67 @@ namespace Desperabis
         if (playerVerticalSpeed > 0) { playerVerticalSpeed = 0; }
     }
 
+    void GameContext::UpdateSubmarineNavigationHint(RawGameObject& object)
+    {
+        if (!level) { throw std::logic_error("Submarine guide requires loaded terrain."); }
+        if (object.behaviorParameter != 2 || object.itemValue < 0 ||
+            static_cast<std::size_t>(object.itemValue) >= std::size(SubmarineRoute) ||
+            (object.itemValue == 0 && object.generalPurpose1 != 0))
+        {
+            throw std::invalid_argument("Submarine guide has invalid route progress.");
+        }
+        object.blendWeightOrSpriteOpacity = WrapSignedWord(
+            (object.blendWeightOrSpriteOpacity + 4 * tickCount) & 511);
+        if (tickCount == 0 || controlledVehicleSlot < 2 || controlledVehicleSlot >= worldObjects.size()) { return; }
+        const auto& submarine = worldObjects[controlledVehicleSlot];
+        if (submarine.health <= 0 || submarine.behavior != BehaviorType::Submarine) { return; }
+        if (object.generalPurpose1 == 0)
+        {
+            const auto& point = SubmarineRoute[object.itemValue];
+            const auto dx = static_cast<double>(submarine.posX) - object.posX;
+            const auto dz = static_cast<double>(submarine.posZ) - object.posZ;
+            if (dx * dx + dz * dz > point.reach * point.reach ||
+                std::abs(static_cast<int>(submarine.posY) + 45 - object.posY) > 90) { return; }
+            if (static_cast<std::size_t>(object.itemValue + 1) == std::size(SubmarineRoute))
+            {
+                SetObjectHealth(object, 0);
+                return;
+            }
+            ++object.itemValue;
+            object.generalPurpose1 = 1;
+        }
+        const auto start = MakeSubmarineNavigationHint(object.itemValue - 1, *level, floorRepeatHeight);
+        const auto target = MakeSubmarineNavigationHint(object.itemValue, *level, floorRepeatHeight);
+        const auto dx = static_cast<double>(target.posX) - start.posX;
+        const auto dy = static_cast<double>(target.posY) - start.posY;
+        const auto dz = static_cast<double>(target.posZ) - start.posZ;
+        const auto duration = static_cast<int>(std::ceil(std::sqrt(dx * dx + dy * dy + dz * dz) / 18.0));
+        if (duration <= 0 || object.generalPurpose1 > duration)
+        {
+            throw std::invalid_argument("Submarine guide has invalid leg progress.");
+        }
+        const auto elapsed = (std::min)(duration, object.generalPurpose1 - 1 + tickCount);
+        const auto fraction = static_cast<double>(elapsed) / duration;
+        object.posX = static_cast<std::int16_t>(std::lround(start.posX + dx * fraction));
+        object.posY = static_cast<std::int16_t>(std::lround(start.posY + dy * fraction));
+        object.posZ = static_cast<std::int16_t>(std::lround(start.posZ + dz * fraction));
+        object.generalPurpose1 = elapsed == duration ? 0 : static_cast<std::uint16_t>(elapsed + 1);
+    }
+
+    void GameContext::UpdateUnderwaterMistParticle(RawGameObject& object)
+    {
+        if (object.generalPurpose1 > 90) { throw std::invalid_argument("Underwater mist has invalid age."); }
+        const auto elapsed = (std::min)(static_cast<int>(tickCount), 90 - object.generalPurpose1);
+        const auto age = object.generalPurpose1 + elapsed;
+        object.posX = WrapSignedWord(object.posX + object.velocityX * elapsed);
+        object.posY = WrapSignedWord(object.posY + object.velocityY * elapsed);
+        object.posZ = WrapSignedWord(object.posZ + object.velocityZ * elapsed);
+        object.generalPurpose1 = static_cast<std::uint16_t>(age);
+        object.blendWeightOrSpriteOpacity = static_cast<std::int16_t>(
+            (std::min)({20, age * 20 / 36, (90 - age) * 20 / 24}));
+        if (age == 90) { SetObjectHealth(object, 0); }
+    }
+
     void GameContext::UpdateControlledSubmarine(RawGameObject& submarine)
     {
         submarine.collisionRadiusXZ = 62;
@@ -613,28 +717,47 @@ namespace Desperabis
         const auto bubbleX = WrapSignedWord(worldObjects[1].posX + RandomSigned(400));
         const auto bubbleZ = WrapSignedWord(worldObjects[1].posZ + RandomSigned(400));
         const auto bubbles = Random(5);
+        const auto canSpawnParticle = [&]
+        {
+            // Cosmetic particles must not overwrite the fallback slot, which has no regular behavior update.
+            return std::any_of(worldObjects.begin() + 2, worldObjects.begin() + 165,
+                [](const auto& object) { return object.health == 0; });
+        };
         if (Random(40) == 0)
         {
             for (int bubble = 0; bubble <= bubbles; ++bubble)
             {
+                if (!canSpawnParticle()) { break; }
                 SpawnBubble(bubbleX, WrapSignedWord(GetTerrainFloorHeight(bubbleX, 0, bubbleZ) + 5 * bubble), bubbleZ);
             }
         }
-        if (Random(10) == 0)
+        if (Random(10) == 0 && canSpawnParticle())
         {
-            const auto slot = FindFreeObjectIndex();
-            const auto angle = WrapSignedWord(submarine.winY + RandomSigned(50));
-            std::int16_t dx, dz, unused;
-            GetClampedDirectionDisplacement(dx, unused, angle, -270);
-            GetClampedDirectionDisplacement(unused, dz, angle, 270);
-            dz = WrapSignedWord(-dz);
-            const auto frame = static_cast<std::uint8_t>(Random(2) + 2);
-            auto& particle = worldObjects[slot];
-            InitializeDriftingParticle(particle, frame,
-                WrapSignedWord(worldObjects[1].posX + dx), WrapSignedWord(worldObjects[1].posZ + dz));
-            particle.modelFrame2 = 5;
-            SetObjectHealth(particle, 150);
-            particle.posY = WrapSignedWord(worldObjects[1].posY + worldObjects[1].collisionRadiusY + 2 + Random(150) - 50);
+            const auto angle = WrapSignedWord(heading + RandomSigned(40));
+            const auto distance = static_cast<std::int16_t>(90 + Random(71));
+            std::int16_t dx, dz;
+            GetClampedDirectionDisplacement(dx, dz, angle, WrapSignedWord(-distance));
+            RawGameObject particle{};
+            particle.posX = WrapSignedWord(submarine.posX + dx);
+            particle.posZ = WrapSignedWord(submarine.posZ + dz);
+            std::int16_t correctionX = 0, correctionZ = 0;
+            std::uint16_t blocked = 0;
+            QueryCollisionMapNeighborhood(particle.posX, particle.posZ, 2, correctionX, correctionZ, blocked, 0x18);
+            if (correctionX == 0 && correctionZ == 0 && blocked == 0)
+            {
+                const auto frame = static_cast<std::uint8_t>(Random(2) + 2);
+                particle.behavior = BehaviorType::UnderwaterMistParticle;
+                particle.health = 1000;
+                particle.modelId = 39;
+                particle.modelAnim = 3;
+                particle.animFrame = particle.modelFrame2 = frame;
+                particle.displayType = DisplayType::VectorBrightness0;
+                particle.posY = (std::max)(WrapSignedWord(GetTerrainFloorHeight(particle.posX, 0, particle.posZ) + 20),
+                    WrapSignedWord(submarine.posY + playerBodyHeight + Random(81) - 40));
+                particle.winX = static_cast<std::int16_t>(Random(512));
+                particle.winY = static_cast<std::int16_t>(Random(512));
+                ReplaceWorldObject(FindFreeObjectIndex(), particle);
+            }
         }
         playerUnderwater = true;
     }
@@ -1279,6 +1402,46 @@ namespace Desperabis
                 throw std::invalid_argument("Crystal-ball scene requires its authored reserved-slot-14 mask tracker.");
             }
             mask.behavior = BehaviorType::TrackFireAnimation;
+        }
+        if (levelNumber == 32)
+        {
+            if (!data.level) { throw std::logic_error("Submarine guide requires loaded terrain."); }
+            if (!pendingSaveGame)
+            {
+                auto& hint = data.objects[142];
+                if (hint.health != 0) { throw std::logic_error("Submarine hint slot is already occupied."); }
+                hint = MakeSubmarineNavigationHint(3, *data.level, data.floorRepeatHeight);
+            }
+            else
+            {
+                RawGameObject* legacyHint = nullptr;
+                bool movingHintFound = false;
+                for (auto& hint : data.objects)
+                {
+                    if (hint.health <= 0 || hint.behavior != BehaviorType::SubmarineNavigationHint) { continue; }
+                    if (hint.behaviorParameter < 2)
+                    {
+                        if (!legacyHint) { legacyHint = &hint; }
+                        else { hint.health = 0; }
+                    }
+                    else if (hint.behaviorParameter == 2 && !movingHintFound) { movingHintFound = true; }
+                    else { throw std::invalid_argument("Savegame has invalid submarine guides."); }
+                }
+                if (legacyHint && movingHintFound) { legacyHint->health = 0; }
+                else if (legacyHint)
+                {
+                    std::size_t nearest = 0;
+                    auto bestDistance = (std::numeric_limits<double>::max)();
+                    for (std::size_t index = 0; index < std::size(SubmarineRoute); ++index)
+                    {
+                        const auto dx = static_cast<double>(SubmarineRoute[index].x) - legacyHint->posX;
+                        const auto dz = static_cast<double>(SubmarineRoute[index].z) - legacyHint->posZ;
+                        const auto distance = dx * dx + dz * dz;
+                        if (distance < bestDistance) { bestDistance = distance; nearest = index; }
+                    }
+                    *legacyHint = MakeSubmarineNavigationHint(nearest, *data.level, data.floorRepeatHeight);
+                }
+            }
         }
         if (pendingSaveGame)
         {

@@ -537,10 +537,11 @@ void RendererDX11::RenderHudGeometry(const VisibilityResult& world, const Render
 void RendererDX11::CreateAtlasDataCB(Texture& tex, NativeTextureObjectDX11& runtime)
 {
     static_assert(sizeof(tex.m_atlasData) + sizeof(tex.m_spriteData) == sizeof(TextureAtlasCBData));
-    CD3D11_BUFFER_DESC cbAtlasDataDesc(sizeof(TextureAtlasCBData), D3D11_BIND_CONSTANT_BUFFER);
-    TextureAtlasCBData data;
-    tex.m_atlasData.Store(data.m_atlasTransform);
-    tex.m_spriteData.Store(data.m_spriteParams);
+    // The shared vertex shader can address two flame frames even on ordinary draws.
+    TextureAtlasCBData data[2]{};
+    CD3D11_BUFFER_DESC cbAtlasDataDesc(sizeof(data), D3D11_BIND_CONSTANT_BUFFER);
+    tex.m_atlasData.Store(data[0].m_atlasTransform);
+    tex.m_spriteData.Store(data[0].m_spriteParams);
 
     ThrowIfFailed(m_d3dDevice->CreateBuffer(&cbAtlasDataDesc, nullptr, &runtime.m_atlasDataBuffer));
     m_d3dContext->UpdateSubresource1(runtime.m_atlasDataBuffer.Get(), 0, nullptr, &data, 0, 0, 0);

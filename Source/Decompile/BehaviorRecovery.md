@@ -552,7 +552,9 @@ Evidence: [dispatch](level32-dispatch-evidence.txt),
   headlamp. The shared controlled-vehicle path copies the cabin camera
   without gravity or ordinary underwater oxygen consumption. Native riding
   saves restore the controlled submarine, and the level-exit contact widens
-  the exit trigger and releases control.
+  the exit trigger and releases control. While aboard, the interaction key
+  targets the submarine directly so overlapping world objects cannot intercept
+  its steering pulse after an impact; hatch timing and pulse decay are unchanged.
 - **CrackingSubmarineWindow (144), `0000:41AE`:** word 42 advances toward
   hull stress without healing, with effect 99; stress above 100 forces
   failure even at zero behavior ticks. At the authored threshold 54 the
@@ -566,6 +568,53 @@ Evidence: [dispatch](level32-dispatch-evidence.txt),
   GPU buffers; no prefix models or per-phase geometry uploads are created.
   Invisible records consume native indices without triangles; model-reference
   primitives gate their attached subinstances at the same limit.
+
+The modern-only navigation guide (behavior **213**, not recovered DOS code)
+uses one object in fresh level 32's slot 142, leaving twenty-two ordinary slots.
+Fresh loads start it at route index 3, about 495 units ahead of the moored
+submarine rather than alongside the cabin. Save loads retain existing progress.
+Its finer waypoint polyline lives in `GameContext.cpp`, not in native object
+records. The route follows the annotated reference curve, adjusted for native
+hull clearance. The first stretch steers west into the wider opening before
+the buoy pair; subsequent points cross north of the southern buoy, follow the
+eastern passage, cross the hidden tunnel switch and loop west before heading
+north through the final gate.
+
+The cyan light/corona waits at the next waypoint. When the controlled submarine
+is within 500 DOS units, it flies along a straight segment at up to 18 units per
+behavior tick, then waits again. Closely spaced points let it continue ahead
+until it is outside that radius; only the final point requires approaching
+within 120 units. Waypoint Y is floor +45;
+the guide is nonblocking and has no visible mesh. It retires through
+`SetObjectHealth` only after the final point. The saved 512-step phase advances
+four units per behavior tick (about 3.88 seconds per pulse).
+Presentation makes it an underwater fairy: a 12-unit corona, gentle brightness
+pulsing with faster flicker, and local sway/bobbing bounded by 12/10/8 units in
+render X/Y/Z. Both light and corona share the offset. These visual offsets use
+the saved phase, freeze when paused and never alter route coordinates or reach
+checks.
+
+Byte 52 is guide-format version 2; word 34 is the current/target waypoint index.
+Word 36 is zero while waiting, otherwise elapsed leg ticks +1. Together with
+position and pulse phase, these ordinary save fields preserve mid-flight
+continuation without serializing the waypoint array. Saves without a guide
+receive none. Older stationary-light saves consolidate their existing lights
+in place to one guide nearest the first surviving light, without reviving
+consumed lights. Version-1 moving guides rebase to the nearest point of the
+corrected route rather than reusing obsolete waypoint indices.
+The modern submarine replaces its forward gravity dust with
+`UnderwaterMistParticle` (214). It reuses model 39, animation 3, frame 2 or 3,
+with both frame selectors equal: point positions do not morph. Clouds spawn
+90..160 units ahead of the cabin view in a narrow cone, above the floor and
+outside blocking map cells. They remain suspended in world space so vehicle
+motion carries the view past them. Age is saved in word 36; word 42 is opacity
+in percent. Over 90 behavior ticks, opacity fades in for 36 ticks, holds at
+20%, then fades out over the final 24 ticks before `SetObjectHealth(..., 0)`.
+The presentation context renders all cloud materials unlit, alpha-blends them and clamps them to
+20% independently of model morph weights. Both mist and ordinary submarine
+bubbles skip emission when slots 2..164 are full, even without a guide; they
+never overwrite the non-updating fallback slot 165. Native impact/debris
+particles elsewhere retain their original gravity and morphing.
 
 `submarine-gameplay` covers original records, exact noise writes/RNG ordering,
 all 22 fish in batched and individual ticks, real boarding, steering, pressure,

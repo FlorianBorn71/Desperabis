@@ -563,6 +563,9 @@ namespace Desperabis
         void LoadSoundEffects(const std::uint8_t* data, std::size_t size);
         void CreateAmbientLoop(std::uint8_t environment);
         std::uint16_t SpawnBubble(std::int16_t x, std::int16_t y, std::int16_t z);
+        // Modern-only guide; waypoint data lives outside the native object table.
+        void UpdateSubmarineNavigationHint(RawGameObject& object);
+        void UpdateUnderwaterMistParticle(RawGameObject& object);
         std::int16_t GetSoundDistanceAt(std::int16_t x, std::int16_t z) const;
         bool HasClearPlayerLine(std::int16_t x, std::int16_t z) const;
         static std::uint8_t GetSoundVolume(std::int16_t distance);

@@ -8,6 +8,8 @@ namespace Desperabis
     const std::vector<BehaviorDescriptor>& BehaviorCatalog()
     {
         static const std::vector<BehaviorDescriptor> catalog{
+            {BehaviorType::SubmarineNavigationHint, "SubmarineNavigationHint", 0, true},
+            {BehaviorType::UnderwaterMistParticle, "UnderwaterMistParticle", 0, true},
 #define BEHAVIOR_CASE(name, entry) { BehaviorType::name, #name, entry, true },
 #define BEHAVIOR_COMMON(name) { BehaviorType::name, #name, 0x5110, false },
 #include "BehaviorCases.inc"
@@ -51,6 +53,12 @@ namespace Desperabis
             }
             switch (object.behavior)
             {
+            case BehaviorType::SubmarineNavigationHint:
+                context.UpdateSubmarineNavigationHint(object);
+                return {DispatchStatus::ExecutedCase, object.behavior, 0};
+            case BehaviorType::UnderwaterMistParticle:
+                context.UpdateUnderwaterMistParticle(object);
+                return {DispatchStatus::ExecutedCase, object.behavior, 0};
 #define BEHAVIOR_CASE(name, entry) case BehaviorType::name: return Function_##name(object, context);
 #define BEHAVIOR_COMMON(name) case BehaviorType::name: return { DispatchStatus::NoSpecificCase, BehaviorType::name, 0x5110 };
 #include "BehaviorCases.inc"

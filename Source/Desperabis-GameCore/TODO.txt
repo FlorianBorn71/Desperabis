@@ -1,10 +1,7 @@
 bugs P0:
 - Submarine - make easier or mark path
-- No text messages in Release/remove cheats
-- intro song: door not synced with music. Also repeat from 20s
 
 bugs P1:
-- when overwriting savegame, the old name appears for a frame after confirmation
 - ground tile with puddle seems lifted
 
 Missing features:
@@ -18,6 +15,9 @@ Levels to test:
 
 ---------------------------------------------
 Fixed:
+- when overwriting savegame, the old name appears for a frame after confirmation
+- No text messages in Release/remove cheats
+- intro song: door not synced with music. Also repeat from 20s
 - skybox not high enough in general
 - burning flames are not flickering (not at all in meteor cutscene). Also light color is plain white, should be yellowish
 - coronas over fire in training

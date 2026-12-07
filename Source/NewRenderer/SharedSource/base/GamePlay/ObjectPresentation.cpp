@@ -76,6 +76,30 @@ namespace
         void Remove(Scene&) override {}
     };
 
+    class UnderwaterMistContext final : public ObjectPresentationContext
+    {
+    public:
+        bool Matches(const RawGameObject& object) const override
+        {
+            return GamePlay::PropertyAccessorBase(object).GetBehaviorType() ==
+                GamePlay::BehaviorType::UnderwaterMistParticle;
+        }
+        void Update(const RawGameObject& object, RenderableInstance* instance) override
+        {
+            if (!instance || !instance->GetRenderable()) { return; }
+            const float opacity = std::clamp(object.m_rawShorts[21] * 0.01f, 0.f, 0.2f);
+            for (auto& material : instance->GetOrCreateMaterialOverrides())
+            {
+                material.m_transparencyType = TransparencyMode::AlphaBlended;
+                material.m_applyLighting = false;
+                material.SetOpacity(opacity);
+                material.ComputeHash();
+            }
+            instance->ComputeTransparencyMask();
+        }
+        void Remove(Scene&) override {}
+    };
+
     bool IsElectricImpact(const RawGameObject& object)
     {
         const GamePlay::PropertyAccessorBase properties(object);
@@ -348,6 +372,15 @@ namespace
             float height = 0.f;
             switch (m_behavior)
             {
+            case GamePlay::BehaviorType::SubmarineNavigationHint:
+            {
+                const float phase = object.m_rawShorts[21] * (6.28318530718f / 512.f);
+                const float flicker = 1.f + 0.12f * std::sin(13.f * phase) + 0.08f * std::sin(29.f * phase);
+                m_light->SetColor({60,225,255}, (1.5f + 0.375f * std::sin(phase)) * flicker);
+                position += Vector(12.f * DespToFloat * std::sin(phase), 10.f * DespToFloat * std::sin(2.f * phase),
+                    8.f * DespToFloat * std::sin(3.f * phase));
+                break;
+            }
             case GamePlay::BehaviorType::NeonLights:
                 m_light->SetRadius(properties.GetDisplayType() == GamePlay::DisplayType::VectorUnlit ?
                     150.f * DespToFloat : 0.f);
@@ -452,6 +485,12 @@ std::shared_ptr<ObjectPresentationContext> GamePlay::CreateObjectPresentation(
         return context;
     }
     const auto behavior = properties.GetBehaviorType();
+    if (behavior == BehaviorType::UnderwaterMistParticle)
+    {
+        auto context = std::make_shared<UnderwaterMistContext>();
+        context->Update(object, instance);
+        return context;
+    }
     if (properties.GetCollisionType() == CollisionType::MercuryRaySegment || IsElectricBolt(object))
     {
         auto context = std::make_shared<EmissiveRayContext>();
@@ -507,6 +546,12 @@ std::shared_ptr<ObjectPresentationContext> GamePlay::CreateObjectPresentation(
         properties.GetModelId() == 6 && IsSpriteDisplayType(properties.GetDisplayType());
     switch (behavior)
     {
+    case BehaviorType::SubmarineNavigationHint:
+        light = std::make_shared<LightSource>(&scene);
+        light->SetColor({60,225,255}, 1.5f);
+        light->SetRadius(350.f * DespToFloat);
+        light->SetCoronaSize(12.f * DespToFloat);
+        break;
     case BehaviorType::NeonLights:
         light = std::make_shared<LightSource>(&scene);
         light->SetColor({255,255,255}, 1.5f);
