@@ -281,8 +281,17 @@ namespace
             Function_RatAndSnake(object, context);
             Check(discard ? object.health == 0 :
                 object.behavior == BehaviorType::None && object.blendWeightOrSpriteOpacity == -100 &&
-                object.posY == 50 && context.userMessage == "WC-Error Obj 2" && context.userMessageTicks == 50,
+                object.posY == 50,
                 "Sixteen failed obstacle retries must take the recovered discard/diagnostic path.");
+            if (!discard)
+            {
+#ifndef NDEBUG
+                Check(context.userMessage == "WC-Error Obj 2" && context.userMessageTicks == 50,
+                    "Debug must show the blocked-object diagnostic.");
+#else
+                Check(context.userMessage.empty(), "Release must not show blocked-object debug prompts.");
+#endif
+            }
         }
     }
 

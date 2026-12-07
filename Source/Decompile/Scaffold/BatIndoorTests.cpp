@@ -298,8 +298,13 @@ namespace
         fixture.context.discardBlockedObjects = false;
         fixture.context.ReplaceWorldObject(2, Bat());
         DispatchObjectCase(fixture.Object(), fixture.context);
-        Check(fixture.Object().behavior == BehaviorType::None && fixture.context.message == "WC-Error Obj 2",
-            "The normal trapped-bat policy must explicitly report its diagnostic.");
+        Check(fixture.Object().behavior == BehaviorType::None,
+            "The normal trapped-bat policy must disable its blocked behavior.");
+#ifndef NDEBUG
+        Check(fixture.context.message == "WC-Error Obj 2", "Debug must show the trapped-bat diagnostic.");
+#else
+        Check(fixture.context.message.empty(), "Release must not show the trapped-bat diagnostic as a gameplay prompt.");
+#endif
     }
 
     void TestAudioAndGates()

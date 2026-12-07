@@ -36,7 +36,11 @@
 
 namespace
 {
-	bool g_cheatMode = true;
+#ifdef _DEBUG
+	constexpr bool g_cheatMode = true;
+#else
+	constexpr bool g_cheatMode = false;
+#endif
 
 	constexpr int g_numObjectSlots = static_cast<int>(std::tuple_size_v<decltype(Desperabis::GameContext::worldObjects)>);
 	static_assert(g_numObjectSlots == LevelScene::ObjectSlotCount);
@@ -46,6 +50,14 @@ namespace
 	const wchar_t* g_windowTitle = L"Desperabis (DX11)";
 
 	HWND g_hWnd = nullptr;
+	void SetDebugWindowTitle(const std::string& title)
+	{
+#ifdef _DEBUG
+		SetWindowTextA(g_hWnd, title.c_str());
+#else
+		(void)title;
+#endif
+	}
 	Desperabis::GameSettings g_displaySettings;
 	bool g_changingDisplay = false;
 	std::array<bool, 256> g_pressedKeyboardKeys{};
@@ -148,7 +160,7 @@ namespace
 			const std::string error(message);
 			ReportGameCoreError(source.c_str(), error);
 			const std::string title = "Desperabis (DX11) - " + source + ": " + error;
-			SetWindowTextA(g_hWnd, title.c_str());
+			SetDebugWindowTitle(title);
 		}
 
 		void OnLightFlash(const Desperabis::LightFlash& flash) override
@@ -476,7 +488,7 @@ namespace
 			g_freeCam->JumpTo(g_scene->GetInitialPosition());
 			if (g_cheatMode && !savedData && CanApplyWeaponCheatLoadout(request.levelNumber)) { ApplyCheatLoadout(); }
 			const auto title = "Desperabis (DX11) - level " + std::to_string(request.levelNumber);
-			SetWindowTextA(g_hWnd, title.c_str());
+			SetDebugWindowTitle(title);
 			if (g_initialized)
 			{
 				g_previousTime = std::chrono::duration<double>(
@@ -947,7 +959,7 @@ namespace
 			{
 				ReportGameCoreError(operation, message);
 				const std::string title = std::string("Desperabis (DX11) - ") + operation + ": " + message;
-				SetWindowTextA(g_hWnd, title.c_str());
+				SetDebugWindowTitle(title);
 			});
 		ApplicationUi::SynchronizeObjectPresentations([&](int slot)
 		{
@@ -1043,7 +1055,7 @@ namespace
 			const auto context = "object presentation failed [slot " + std::to_string(slot) + "]";
 			ReportGameCoreError(context.c_str(), message);
 			const auto title = "Desperabis (DX11) - " + context + ": " + message;
-			SetWindowTextA(g_hWnd, title.c_str());
+			SetDebugWindowTitle(title);
 		});
 	}
 
@@ -1095,6 +1107,7 @@ namespace
 		g_camera->SetCameraTransformMatrix(cameraTransform);
 	}
 
+#ifdef _DEBUG
 	void ToggleFreeCamera()
 	{
 		if (g_gameCore->GetRuntimeState() != Desperabis::GameRuntimeState::Ready)
@@ -1115,6 +1128,7 @@ namespace
 		g_gameCore->PromptUserMessage(g_useFreeCam ?
 			"Free camera: WASD, Q/E down/up, Shift fast, F return" : "Player camera", 120);
 	}
+#endif
 
 	FUTURE(void) InitDesperabis()
 	{
@@ -1280,8 +1294,10 @@ namespace
 		input.uiRight = IsKeyPressed(VK_RIGHT);
 		input.uiConfirm = IsKeyPressed(VK_RETURN);
 		input.uiCancel = IsKeyPressed(VK_ESCAPE);
+#ifdef _DEBUG
 		input.debugNextLevel = IsKeyPressed(VK_TAB) && !IsKeyPressed(VK_SHIFT);
 		input.debugNextGamePart = IsKeyPressed(VK_TAB) && IsKeyPressed(VK_SHIFT);
+#endif
 		g_pressedKeyboardKeys.fill(false);
 
 		Desperabis::ApplicationUpdateResult application;
@@ -1299,7 +1315,7 @@ namespace
 			application = {};
 			ReportGameCoreError("application update failed", error.what());
 			const std::string title = std::string("Desperabis (DX11) - ") + error.what();
-			SetWindowTextA(g_hWnd, title.c_str());
+			SetDebugWindowTitle(title);
 		}
 		try
 		{
@@ -1329,12 +1345,12 @@ namespace
 				if (input.attack && result.weapon &&
 					result.weapon->attack == Desperabis::WeaponActionStatus::UnimplementedWeapon)
 				{
-					SetWindowTextA(g_hWnd, "Desperabis (DX11) - this weapon's attack is not recovered yet");
+					SetDebugWindowTitle("Desperabis (DX11) - this weapon's attack is not recovered yet");
 				}
 				if (input.interaction && result.interaction)
 				{
 					const std::string title = "Desperabis (DX11) - " + DescribeInteraction(*result.interaction);
-					SetWindowTextA(g_hWnd, title.c_str());
+					SetDebugWindowTitle(title);
 				}
 			}
 		}
@@ -1342,7 +1358,7 @@ namespace
 		{
 			ReportGameCoreError("world presentation update failed", error.what());
 			const std::string title = std::string("Desperabis (DX11) - ") + error.what();
-			SetWindowTextA(g_hWnd, title.c_str());
+			SetDebugWindowTitle(title);
 		}
 		g_worldTime += application.worldDeltaSeconds;
 		if (application.worldDeltaSeconds > 0) { g_scene->Update(application.worldDeltaSeconds); }
@@ -1546,6 +1562,7 @@ namespace
 				else if (key == VK_MENU) { key = (lParam & (1 << 24)) ? VK_RMENU : VK_LMENU; }
 				if (key < g_pressedKeyboardKeys.size()) { g_pressedKeyboardKeys[key] = true; }
 			}
+#ifdef _DEBUG
 			if (wParam == 'F' && (lParam & (1 << 30)) == 0 && g_initialized &&
 				g_gameCore->GetMenuPage() == Desperabis::MenuPage::Gameplay &&
 				std::find(g_gameCore->GetSettings().keys.begin(), g_gameCore->GetSettings().keys.end(), 'F') ==
@@ -1564,6 +1581,7 @@ namespace
 				g_gameCore->PromptUserMessage(g_gameCore->DEBUG_noPlayerCollision ?
 					"Player collision: off" : "Player collision: on", 90);
 			}
+#endif
 			return 0;
 		case WM_DESTROY:
 			PostQuitMessage(0);

@@ -466,10 +466,22 @@ public:
         audio.m_ambientVoice->GetState(&state);
         Check(state.BuffersQueued == 0 && state.SamplesPlayed == completedSamples,
             "Resuming a completed music track must not replay it.");
+        std::vector<byte> finiteMusic(11025, 128);
+        Reject<std::invalid_argument>([&] { audio.CreateMusicPlayback(finiteMusic, true, 0, 5512, 0); });
+        Reject<std::invalid_argument>([&] { audio.CreateMusicPlayback(finiteMusic, true, 0, 5512, 256); });
+        audio.CreateMusicPlayback(finiteMusic, true, 0, 5512, 1);
+        audio.StartAmbientPlayback();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        audio.m_ambientVoice->GetState(&state);
+        Check(state.BuffersQueued == 1, "Music with one repeat must still be playing its second pass.");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        audio.m_ambientVoice->GetState(&state);
+        Check(state.BuffersQueued == 0, "Music with one repeat must stop after its repeating section ends once.");
         audio.BeginAmbientLoopCreation(2048);
         audio.CopyAmbient(1, 0);
         audio.EndAmbientLoopCreation(1024);
-        Check(audio.m_loopAmbient && audio.m_ambientPlayBegin == 0 && audio.m_ambientLoopBegin == 0,
+        Check(audio.m_loopAmbient && audio.m_ambientPlayBegin == 0 && audio.m_ambientLoopBegin == 0 &&
+            audio.m_ambientRepeatCount == XAUDIO2_LOOP_INFINITE,
             "Regular ambience must restore full-buffer looping after offset music.");
         audio.StartAmbientPlayback();
     }

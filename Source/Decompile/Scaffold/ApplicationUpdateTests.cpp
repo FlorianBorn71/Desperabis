@@ -915,7 +915,15 @@ namespace
         Check(host.GetMenuPage() == MenuPage::SaveGame && contains("Test disk is full.") &&
             *host.saves[0] == original, "Save failures must be visible and preserve the previous slot.");
         host.writeFails = false;
+        host.screenTransitionsEnabled = true;
         Tap(host, input, InputKey::UiConfirmKey);
+        Check(host.GetMenuPage() == MenuPage::SaveGame &&
+            row().text == std::string(NativeSaveGame::NameCapacity, 'A') && !row().caret,
+            "A successful overwrite must show the new name throughout the outgoing save-menu fade.");
+        host.UpdateApplication(0.15, input);
+        host.UpdateApplication(0, input);
+        host.UpdateApplication(0.15, input);
+        host.screenTransitionsEnabled = false;
         Check(host.GetMenuPage() == MenuPage::Gameplay &&
             NativeSaveGame::Decode(*host.saves[0]).Name() == std::string(NativeSaveGame::NameCapacity, 'A'),
             "Confirming an edited existing slot must overwrite immediately without another prompt.");

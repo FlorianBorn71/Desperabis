@@ -31,7 +31,8 @@ public:
     void SetAmbientIndoor(bool indoors) override;
     void SetAmbientGain(float gain) override;
     void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool looping,
-        std::size_t startFrame = 0, std::size_t loopStartFrame = 0) override;
+        std::size_t startFrame = 0, std::size_t loopStartFrame = 0,
+        std::uint32_t repeatCount = XAUDIO2_LOOP_INFINITE) override;
     void StartUnderwaterPlayback(std::uint8_t sample, std::uint8_t volume) override;
     void StopUnderwaterPlayback() override;
     void SetSettingsVolumes(float soundGain, float musicGain);
@@ -68,6 +69,7 @@ private:
     std::size_t m_ambientPlayBegin = 0, m_ambientLoopBegin = 0;
     bool m_buildingAmbient = false;
     bool m_loopAmbient = true;
+    std::uint32_t m_ambientRepeatCount = XAUDIO2_LOOP_INFINITE;
     bool m_ambientIndoors = false;
     float m_ambientGain = 1.f;
     std::unique_ptr<IXAudio2SourceVoice, DestroyVoice> m_ambientVoice;

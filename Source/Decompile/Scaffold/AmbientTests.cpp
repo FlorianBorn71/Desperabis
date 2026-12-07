@@ -85,13 +85,13 @@ namespace
         void SetAmbientIndoor(bool indoors) override { indoorChanges.push_back(indoors); }
         void SetAmbientGain(float value) override { gain = value; }
         void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool looping,
-            std::size_t startFrame, std::size_t loopStartFrame) override
+            std::size_t startFrame, std::size_t loopStartFrame, std::uint32_t repeatCount) override
         {
             Check(!pcm.empty(), "Music requires original PCM data.");
             if (looping)
             {
-                Check(startFrame == 0 && loopStartFrame == 215000,
-                    "The museum song must play its opening once and loop from the native 19.501-second offset.");
+                Check(startFrame == 0 && loopStartFrame == 215000 && repeatCount == 1,
+                    "The museum song must play its opening once, repeat from 19.501 seconds once, then stop.");
             }
             loopLength = pcm.size();
             ++musicCreations;

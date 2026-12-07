@@ -952,6 +952,8 @@ selector minus 100. MUSIC1's native loop point is **215000 PCM bytes/frames**
 (`0x000347D8`, **19.501 seconds** at 11025 Hz): `1E48:C3C6..C3CC` writes
 DS:`F6D2/F6D4`, and `1E48:BBD5..BBDF` restores the stream cursor there at the
 endpoint. Selector 100 plays from zero and repeats after the steps/door opening.
+In the modern museum intro, that section repeats only once, then stops rather
+than relying on camera-path completion to terminate an infinite music loop.
 Selector 101 copies that loop point into the initial cursor, then sets the loop
 point to -1 (`0000:06CC..06E0`). Consequently scenes 91 and 96 both start
 non-looping MUSIC1 at 19.501 seconds; 95 preserves 96's track. No MUSIC2 asset
@@ -5088,6 +5090,8 @@ The native health gates are exact, not general alive/dead tests:
   sets phase -100, adds 50 to Y and shows `WC-Error Obj <slot>` for 50 ticks.
   `discardBlockedObjects` exposes this flag; the host default is diagnostic
   mode, not a claim that the native startup flag has been recovered.
+  The port logs this diagnostic in both configurations but shows the gameplay
+  prompt only in Debug; Release keeps diagnostic text out of the user prompt.
 - Animation 1 has a 1/300 chance per tick to request sound effect 17 with
   source-object slot, limit 1 and the volume calculated before the tick loop.
 - **Health >1100:** decrement vertical velocity, add it to Y, clamp to terrain

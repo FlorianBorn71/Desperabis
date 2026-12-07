@@ -55,8 +55,9 @@ namespace Desperabis
         virtual void SetAmbientIndoor(bool) { throw std::logic_error("Indoor ambient audio is unsupported."); }
         virtual void SetAmbientGain(float) { throw std::logic_error("Ambient gain control is unsupported."); }
         // Positions are PCM frames; the initial play position may precede the repeating section.
+        // The final argument is the repeat count; 255 repeats indefinitely.
         virtual void CreateMusicPlayback(const std::vector<std::uint8_t>&, bool,
-            std::size_t = 0, std::size_t = 0)
+            std::size_t = 0, std::size_t = 0, std::uint32_t = 255)
         { throw std::logic_error("Music audio is unsupported."); }
         virtual void StartUnderwaterPlayback(std::uint8_t, std::uint8_t)
         { throw std::logic_error("Underwater audio is unsupported."); }

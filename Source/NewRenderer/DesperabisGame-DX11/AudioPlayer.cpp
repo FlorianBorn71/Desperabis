@@ -195,6 +195,7 @@ void AudioPlayer::BeginAmbientLoopCreation(std::size_t capacityFrames)
     m_ambientPcm.swap(pcm);
     m_ambientLoopLength = 0;
     m_ambientPlayBegin = m_ambientLoopBegin = 0;
+    m_ambientRepeatCount = XAUDIO2_LOOP_INFINITE;
     m_buildingAmbient = true;
     m_loopAmbient = true;
     m_ambientIndoors = false;
@@ -258,7 +259,7 @@ void AudioPlayer::StartAmbientPlayback()
         buffer.LoopBegin = static_cast<UINT32>(m_ambientLoopBegin);
         buffer.LoopLength = static_cast<UINT32>(m_ambientLoopLength - m_ambientLoopBegin);
     }
-    buffer.LoopCount = m_loopAmbient ? XAUDIO2_LOOP_INFINITE : 0;
+    buffer.LoopCount = m_loopAmbient ? m_ambientRepeatCount : 0;
     buffer.Flags = XAUDIO2_END_OF_STREAM;
     CheckAudioResult(voice->SubmitSourceBuffer(&buffer), "Ambient loop submission");
     CheckAudioResult(voice->Start(), "Ambient playback");
@@ -294,7 +295,7 @@ void AudioPlayer::SetAmbientGain(float gain)
 }
 
 void AudioPlayer::CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool looping,
-    std::size_t startFrame, std::size_t loopStartFrame)
+    std::size_t startFrame, std::size_t loopStartFrame, std::uint32_t repeatCount)
 {
     if (pcm.empty() || pcm.size() > XAUDIO2_MAX_BUFFER_BYTES)
     {
@@ -304,6 +305,10 @@ void AudioPlayer::CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool
     {
         throw std::invalid_argument("Music playback and loop positions must fit the PCM playback range.");
     }
+    if (looping && (repeatCount == 0 || (repeatCount > XAUDIO2_MAX_LOOP_COUNT && repeatCount != XAUDIO2_LOOP_INFINITE)))
+    {
+        throw std::invalid_argument("Music repeat count must be a valid positive XAudio2 loop count.");
+    }
     auto owned = pcm;
     StopAmbientPlayback();
     m_ambientPcm.swap(owned);
@@ -312,5 +317,6 @@ void AudioPlayer::CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool
     m_ambientLoopBegin = loopStartFrame;
     m_buildingAmbient = false;
     m_loopAmbient = looping;
+    m_ambientRepeatCount = repeatCount;
     m_ambientIndoors = false;
 }

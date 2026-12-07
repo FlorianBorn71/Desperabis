@@ -1,7 +1,7 @@
 bugs P0:
 - Submarine - make easier or mark path
 - No text messages in Release/remove cheats
-- intro song: door not synced with music 
+- intro song: door not synced with music. Also repeat from 20s
 
 bugs P1:
 - when overwriting savegame, the old name appears for a frame after confirmation

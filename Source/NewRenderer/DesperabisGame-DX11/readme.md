@@ -20,13 +20,20 @@ begins, a hardcoded audio offset for the song's door-opening cue. Gameplay and
 camera timing are unchanged; leaving early cancels the delayed start. It starts
 silently and fades to full volume over three seconds (99 ticks), combined with
 the existing screen-transition audio gain.
-It plays the steps/door opening only once, then loops from native PCM frame
-215000 (19.501 seconds). The two gamepart endings (91/96) start MUSIC1 at that
+It plays the steps/door opening only once, then repeats from native PCM frame
+215000 (19.501 seconds) once and stops independently of camera-path completion.
+The two gamepart endings (91/96) start MUSIC1 at that
 same offset and play without looping; 95 retains 96's playback.
 Cutscene/death transitions fade ambient/music with the picture, while inventory
 navigation leaves the current track running. An active game's
 main menu and its submenus pause the ambient/music voice without discarding
 its buffer; gameplay resumes from the same playback position.
+Release builds keep a fixed window title and omit debug-only gameplay prompts.
+Free camera, collision/invulnerability and ammo cheats, automatic weapon/map
+grants, and Tab/Shift+Tab level navigation are available only in Debug.
+Diagnostic errors remain logged in both configurations.
+Successful save overwrites update the cached slot name before the save menu
+fades away, so the old name does not flash after confirming the replacement.
 Incoming gameplay executes one native tick while the screen is still fully
 black; the host synchronizes objects, updates the scene/camera and renders
 that frame before fade-in progresses. Gameplay, including automatic slope

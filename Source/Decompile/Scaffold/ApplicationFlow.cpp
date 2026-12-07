@@ -966,6 +966,9 @@ namespace Desperabis
                         try
                         {
                             WriteSaveFile(static_cast<std::uint8_t>(saveFocus + 1), CaptureSaveGame(saveName));
+                            saveSlots[saveFocus].name = saveName;
+                            saveSlots[saveFocus].occupied = true;
+                            saveSlots[saveFocus].error.clear();
                             editingSaveName = false;
                             SetMenuPage(MenuPage::Gameplay);
                         }

@@ -49,7 +49,7 @@ namespace
         { samples.emplace_back(sample, volume); }
         void StopAllSamples() override { ++sampleStops; }
         void CreateMusicPlayback(const std::vector<std::uint8_t>& pcm, bool loop,
-            std::size_t start, std::size_t loopStart) override
+            std::size_t start, std::size_t loopStart, std::uint32_t) override
         {
             music = pcm;
             looping = loop;

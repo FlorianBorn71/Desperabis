@@ -3678,7 +3678,11 @@ namespace Desperabis
         object.behavior = BehaviorType::None;
         object.blendWeightOrSpriteOpacity = -100;
         object.posY = WrapSignedWord(object.posY + 50);
-        PromptUserMessage("WC-Error Obj " + std::to_string(found - worldObjects.begin()), 50);
+        const auto diagnostic = "WC-Error Obj " + std::to_string(found - worldObjects.begin());
+        Diagnostics::ReportOnce("blocked object", diagnostic);
+#ifndef NDEBUG
+        PromptUserMessage(diagnostic, 50);
+#endif
     }
 
     void GameContext::WriteCollisionMapByte(std::size_t address, std::uint8_t value)
@@ -4134,7 +4138,8 @@ namespace Desperabis
             audioHandler->CreateMusicPlayback(
                 {bytes.begin() + data->first, bytes.begin() + data->first + data->second},
                 environment != 101 && environment != 114,
-                environment == 101 ? loopStart : 0, loopStart);
+                environment == 101 ? loopStart : 0, loopStart,
+                loadedLevelNumber == 98 && environment == 100 ? 1 : 255);
             musicAmbientLoaded = true;
             return;
         }
