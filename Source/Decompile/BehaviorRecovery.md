@@ -147,7 +147,7 @@ upward look cues, and three interaction cues. Its first native pose and
 smoothed camera track are prepared before rendering. Scene 98 has no
 `LEVELS.INF` timed duration.
 
-The modern intro song starts after **66 recorded frames (2 seconds)**, a
+The modern intro song starts after **33 recorded frames (1 second)**, a
 hardcoded author-requested offset for its door-opening sound. This is a port
 sync adjustment, not recovered DOS timing: the 33 Hz path/gameplay rate is
 unchanged. Playback starts at zero gain and fades to full volume over the next

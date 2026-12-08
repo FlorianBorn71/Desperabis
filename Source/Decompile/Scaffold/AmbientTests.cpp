@@ -300,12 +300,11 @@ namespace
                 "Loading time must not consume the museum song delay.");
             core.CompleteDeferredLoad();
             Check(audio.starts == 0 && audio.musicCreations == 0,
-                "Museum music must not start or be created before its two-second path delay.");
+                "Museum music must not start or be created before its one-second path delay.");
             core.UpdateApplication(0, input);
-            core.UpdateApplication(1, input);
             core.UpdateApplication(32.0 / 33, input);
-            Check(core.levelElapsedTicks == 65 && audio.starts == 0,
-                "The museum path must advance for 65 ticks while its song remains delayed.");
+            Check(core.levelElapsedTicks == 32 && audio.starts == 0 && audio.musicCreations == 0,
+                "The museum path must advance for 32 ticks while its song remains delayed.");
             if (skip)
             {
                 input.cancel = true;
@@ -320,14 +319,13 @@ namespace
                     "Leaving the intro before its delay expires must not start stale intro music afterward.");
                 core.StartMuseumIntro();
                 core.UpdateApplication(0, input);
-                core.UpdateApplication(1, input);
                 core.UpdateApplication(32.0 / 33, input);
-                Check(audio.starts == starts && core.levelElapsedTicks == 65,
-                    "Restarting the museum must reset the entire two-second song delay.");
+                Check(audio.starts == starts && core.levelElapsedTicks == 32,
+                    "Restarting the museum must reset the entire one-second song delay.");
                 core.UpdateApplication(1.0 / 33, input);
                 Check(audio.starts == starts + 1 && audio.musicCreations == creations + 1 &&
                     audio.gainAtStart == 0.f,
-                    "The restarted intro must begin its own song silently at tick 66.");
+                    "The restarted intro must begin its own song silently at tick 33.");
                 core.UpdateApplication(1, input);
                 core.screenTransitionsEnabled = true;
                 input.cancel = true;
@@ -343,9 +341,9 @@ namespace
                 continue;
             }
             core.UpdateApplication(1.0 / 33, input);
-            Check(core.levelElapsedTicks == 66 && audio.starts == 1 && audio.musicCreations == 1 &&
+            Check(core.levelElapsedTicks == 33 && audio.starts == 1 && audio.musicCreations == 1 &&
                 audio.gainAtStart == 0.f,
-                "Museum music must start exactly once at zero gain after two seconds.");
+                "Museum music must start exactly once at zero gain after one second.");
             for (int second = 1; second <= 3; ++second)
             {
                 core.UpdateApplication(1, input);

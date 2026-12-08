@@ -808,7 +808,7 @@ namespace Desperabis
         bool fadeMenuContentOnly = false;
         bool screenFadeWorldWarmed = false;
         float screenAudioGain = 1.f;
-        static constexpr std::size_t MuseumIntroMusicDelayTicks = 66; // Two seconds at the current 33 Hz cutscene clock.
+        static constexpr std::size_t MuseumIntroMusicDelayTicks = 15; // offset in 33 Hz ticks
         static constexpr std::size_t MuseumIntroMusicFadeTicks = 99;
         std::optional<std::uint8_t> levelAmbientSound, activeAmbientSelector;
         void RefreshScreenAudio();

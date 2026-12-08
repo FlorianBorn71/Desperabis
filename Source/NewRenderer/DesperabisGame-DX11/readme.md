@@ -41,7 +41,7 @@ fade-in always takes the normal 0.15 seconds, including after death and the fina
 Environmental ambience waits until gameplay, not its preceding book text.
 The opening Part-1 book/castle uses MUSIC20; the main menu after the museum uses
 MUSIC14 once.
-The museum's intro song starts two seconds (66 cutscene ticks) after its path
+The museum's intro song starts one second (33 cutscene ticks) after its path
 begins, a hardcoded audio offset for the song's door-opening cue. Gameplay and
 camera timing are unchanged; leaving early cancels the delayed start. It starts
 silently and fades to full volume over three seconds (99 ticks), combined with
