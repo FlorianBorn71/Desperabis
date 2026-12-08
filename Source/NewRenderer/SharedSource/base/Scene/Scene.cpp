@@ -4,9 +4,12 @@
 #include <Scene/GameObject.h>
 #include <Renderer/Renderable.h>
 #include <Renderer/RenderableInstance.h>
+#include <Renderer/TextMesh.h>
 #include <Asset/AssetManager.h>
 #include <Asset/TextureAnim.h>
 #include <GamePlay/GamePlay.h>
+#include <cmath>
+#include <stdexcept>
 
 Scene::Scene()
 {
@@ -28,12 +31,13 @@ void Scene::ClearScene()
 	m_collisionFieldTex.reset();
 
 	m_renderInstances.clear();
+	m_textMeshInstances.clear();
 	m_animPoses.clear();
 	m_gameObjects.clear();
 	m_lightSources.clear();
 	m_debugGeometry.clear();
 
-	FireAnimationSlot m_fireAnimations[16];
+	for (auto& slot : m_fireAnimations) { slot = {}; }
 	m_fireAnimationInstances.clear();
 }
 
@@ -81,16 +85,36 @@ void Scene::RegisterUpdateFunction(SceneUpdateFunction fn)
 
 void Scene::AddRenderableInstance(RenderableInstancePtr inst)
 {
-    m_renderInstances.push_back(inst);
-
-    AssignFireAnimations(*inst.get());
-    inst->OnAddedToScene(this);
+    try
+    {
+        AssignFireAnimations(*inst.get());
+        inst->OnAddedToScene(this);
+        m_renderInstances.push_back(inst);
+    }
+    catch (const std::exception&)
+    {
+        RemoveRenderableInstance(inst);
+        throw;
+    }
 }
 
 
 void Scene::RemoveRenderableInstance(RenderableInstancePtr inst)
 {
+    m_fireAnimationInstances.erase(std::remove_if(m_fireAnimationInstances.begin(), m_fireAnimationInstances.end(),
+        [&](const FireAnimationPhase& animation) { return animation.m_targetInstance == inst.get(); }),
+        m_fireAnimationInstances.end());
     m_renderInstances.erase(std::remove(m_renderInstances.begin(), m_renderInstances.end(), inst), m_renderInstances.end());
+}
+
+void Scene::AddTextMeshInstance(std::shared_ptr<TextMeshInstance> inst)
+{
+    m_textMeshInstances.push_back(std::move(inst));
+}
+
+void Scene::RemoveTextMeshInstance(std::shared_ptr<TextMeshInstance> inst)
+{
+    m_textMeshInstances.erase(std::remove(m_textMeshInstances.begin(), m_textMeshInstances.end(), inst), m_textMeshInstances.end());
 }
 
 void Scene::AddGameObject(std::shared_ptr<GameObject> gameObject)
@@ -132,19 +156,59 @@ void Scene::AddDebugGeometry(const std::vector<DebugLine>& lineBuffer)
     }
 }
 
-void Scene::AddFireAnimation(std::shared_ptr<TextureAnim> torchAnim, int targetSlot, float speed)
+void Scene::AddFireAnimation(std::shared_ptr<TextureAnim> torchAnim, int targetSlot, float speed, bool additive)
 {
-    assert(targetSlot >= 0 && targetSlot < 16);
+    if (targetSlot < 0 || targetSlot >= 16 || !torchAnim || torchAnim->m_frames.empty() ||
+        !std::isfinite(speed) || speed <= 0.f)
+    {
+        GAME_ERROR_AND_RETURN(std::invalid_argument("Fire animation requires a valid texture slot, nonempty frames and positive speed."));
+    }
     m_fireAnimations[targetSlot].m_torchAnim = torchAnim;
     m_fireAnimations[targetSlot].m_speed = speed;
+    m_fireAnimations[targetSlot].m_additive = additive;
+    m_fireAnimations[targetSlot].m_frame = additive ? -1 : 0;
+    for (const auto& instance : m_renderInstances)
+    {
+        AssignFireAnimations(*instance);
+    }
 }
 
-void Scene::AddFireAnimationInstance(DrawCallMaterial& targetMaterial)
+void Scene::SetFireAnimationFrame(int targetSlot, int frame)
 {
-    targetMaterial.m_transparencyType = TransparencyMode::Additive; // fire animation = additive
+    if (targetSlot < 0 || targetSlot >= 16 || !m_fireAnimations[targetSlot].m_torchAnim ||
+        frame < 0 || frame >= static_cast<int>(m_fireAnimations[targetSlot].m_torchAnim->m_frames.size()))
+    {
+        GAME_ERROR_AND_RETURN(std::out_of_range("Tracked texture frame requires a loaded animation and a valid frame."));
+    }
+    m_fireAnimations[targetSlot].m_frame = frame;
+}
 
+void Scene::AddFireAnimationInstance(RenderableInstance& instance, std::size_t materialIndex)
+{
+    if (materialIndex >= instance.m_materialOverride.size())
+    {
+        GAME_ERROR_AND_RETURN(std::out_of_range("Fire animation requires an existing material override."));
+    }
+    auto& targetMaterial = instance.m_materialOverride[materialIndex];
+    const int slot = targetMaterial.m_textureSlot;
+    if (slot < 0 || slot >= 16)
+    {
+        GAME_ERROR_AND_RETURN(std::out_of_range("Animated texture slot must be in 0..15."));
+    }
+    if (targetMaterial.m_distortedSphere) { targetMaterial.m_transparencyType = TransparencyMode::AlphaBlended; }
+    else if (m_fireAnimations[slot].m_additive) { targetMaterial.m_transparencyType = TransparencyMode::Additive; }
+    for (auto& animation : m_fireAnimationInstances)
+    {
+        if (animation.m_targetInstance == &instance && animation.m_materialIndex == materialIndex)
+        {
+            animation.m_textureSlot = targetMaterial.m_textureSlot;
+            return;
+        }
+    }
     FireAnimationPhase& anim = m_fireAnimationInstances.emplace_back();
-    anim.m_targetMaterial = &targetMaterial;
+    anim.m_targetInstance = &instance;
+    anim.m_materialIndex = materialIndex;
+    anim.m_textureSlot = targetMaterial.m_textureSlot;
     anim.m_phase = (float)rand() * 0.001f;
     anim.m_speedMultiplier = 0.8f + fmodf((float)rand() * 0.12527f, 1.0f);
 }
@@ -156,12 +220,19 @@ void Scene::AssignFireAnimations(RenderableInstance& inst)
         return;
     }
     const int numDC = (int)inst.GetRenderable()->m_drawCalls.size();
+    const auto needsAnimation = [&](const DrawCallMaterial& material)
+    {
+        const int slot = material.m_textureSlot;
+        return material.m_textureSlotSource == TextureSlotSource::Model &&
+            slot >= 0 && (material.m_texture == nullptr ||
+            (slot < 16 && m_fireAnimations[slot].m_torchAnim != nullptr));
+    };
 
     bool needsOverride = false;
     for (int i = 0; i < numDC; i++)
     {
         const DrawCallMaterial& mat = (i < (int)inst.m_materialOverride.size()) ? inst.m_materialOverride[i] : inst.GetRenderable()->m_drawCalls[i].m_material;
-        if (mat.m_texture == nullptr && mat.m_textureSlot >= 0)
+        if (needsAnimation(mat))
         {
             needsOverride = true;
             break;
@@ -186,13 +257,32 @@ void Scene::AssignFireAnimations(RenderableInstance& inst)
     for (int i = 0; i < numDC; i++)
     {
         DrawCallMaterial& mat = inst.m_materialOverride[i];
-        if (mat.m_texture != nullptr || mat.m_textureSlot < 0)
+        if (!needsAnimation(mat))
             continue;
 
-        AddFireAnimationInstance(mat);
+        AddFireAnimationInstance(inst, static_cast<std::size_t>(i));
         mat.ComputeHash();
     }
     inst.ComputeTransparencyMask();
+}
+
+void Scene::ApplyFireAnimationFrames(RenderableInstance& instance) const
+{
+    for (auto& material : instance.GetOrCreateMaterialOverrides())
+    {
+        const int index = material.m_textureSlot;
+        if (material.m_textureSlotSource != TextureSlotSource::Model || index < 0 || index >= 16) { continue; }
+        const auto& slot = m_fireAnimations[index];
+        if (!slot.m_torchAnim) { continue; }
+        const auto frame = slot.m_frame >= 0 ? static_cast<std::size_t>(slot.m_frame) :
+            static_cast<std::size_t>(std::fmod(GetSceneTime() * slot.m_speed, slot.m_torchAnim->m_frames.size()));
+        material.m_texture = &slot.m_torchAnim->m_frames.at(frame);
+        material.m_transparencyType = material.m_distortedSphere ? TransparencyMode::AlphaBlended :
+            (slot.m_additive ? TransparencyMode::Additive : TransparencyMode::Opaque);
+        material.ComputeHash();
+    }
+    for (auto& child : instance.m_subInstances) { ApplyFireAnimationFrames(child); }
+    instance.ComputeTransparencyMask();
 }
 
 void Scene::HandleFireAnimations(double elapsedTime)
@@ -200,12 +290,29 @@ void Scene::HandleFireAnimations(double elapsedTime)
     float dt = (float)elapsedTime;
     for (FireAnimationPhase& anim : m_fireAnimationInstances)
     {
-        DrawCallMaterial& mat(*anim.m_targetMaterial);
+        if (anim.m_materialIndex >= anim.m_targetInstance->m_materialOverride.size()) { continue; }
+        DrawCallMaterial& mat = anim.m_targetInstance->m_materialOverride[anim.m_materialIndex];
+        if (mat.m_textureSlotSource != TextureSlotSource::Model ||
+            mat.m_textureSlot != anim.m_textureSlot) { continue; }
+        if (mat.m_textureSlot < 0 || mat.m_textureSlot >= 16)
+        {
+            GAME_ERROR(std::out_of_range("Fire animation material references an invalid texture slot."));
+            continue;
+        }
         const FireAnimationSlot& slot = m_fireAnimations[mat.m_textureSlot];
         if (slot.m_torchAnim == nullptr)
         {
             // gets here from some level geometry. Assign null to prevent rendering
             mat.m_texture = nullptr;// AssetManager::Instance().GetPlainWhiteTexture();
+            continue;
+        }
+        if (slot.m_frame >= 0)
+        {
+            mat.m_transparencyType = mat.m_distortedSphere ? TransparencyMode::AlphaBlended :
+                (slot.m_additive ? TransparencyMode::Additive : TransparencyMode::Opaque);
+            mat.m_texture = &slot.m_torchAnim->m_frames[slot.m_frame];
+            mat.ComputeHash();
+            anim.m_targetInstance->ComputeTransparencyMask();
             continue;
         }
 

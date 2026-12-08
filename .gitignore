@@ -9,5 +9,19 @@
 **/x64/
 **/.vs/
 
+# Local build output and game data (Bin's published EXE is tracked deliberately)
+/_build/
+/Bin/SaveGames/
+/Bin/settings.json
+/Bin/*.dll
+/Source/NewRenderer/bin/
+
 # Packing tool
 **/_temp/
+
+# Restored native dependencies
+/Source/packages/
+
+# Original game save files
+/Game/Original/STAND*.[sS][pP][lL]
+/Game/English/STAND*.[sS][pP][lL]

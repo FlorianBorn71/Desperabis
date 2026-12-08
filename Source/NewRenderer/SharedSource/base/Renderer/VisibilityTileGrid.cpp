@@ -66,6 +66,9 @@ bool VisibilityTileGrid::IsVisible(const TileRange& range) const
 	int x2 = __min(range.m_maxX, m_sizeX - 1);
 	int z2 = __min(range.m_maxZ, m_sizeZ - 1);
 
+    // The grid cannot reject geometry wholly outside its coverage; the frustum still can.
+    if (x1 > x2 || z1 > z2) { return true; }
+
 	// do not check too big areas - assume they are visible
 	const int threshold = 4;
 	if ((x2 - x1) > threshold || (z2 - z1) > threshold)
@@ -113,30 +116,6 @@ bool VisibilityTileGrid::IsPivotVisible(const BoundingVolume& volume) const
 	return IsIslandVisible(volume.m_visibilityIsland) && IsVisible(volume.m_tileAssignmentX, volume.m_tileAssignmentZ);
 }
 
-void VisibilityTileGrid::IterateRecursive(int x, int z, DirectionFlags directionMask)
-{
-    if (x < 0 || z < 0 || x >= m_sizeX || z >= m_sizeZ || directionMask == DirectionFlags::None)
-        return;
-
-    VisitedFlags& dst = m_result[z * m_sizeX + x];
-	const GridCell& srcCell(m_srcGrid->GetCell(x, z));
-    if (dst != VisitedFlags::None || !srcCell.IsRelevantForVisibility() || srcCell.m_visibilityIsland != m_cameraIsland)
-    {
-		dst |= VisitedFlags::Visited;
-        return;
-    }
-	dst |= VisitedFlags::Visited | VisitedFlags::Visible;
-    if (m_srcGrid->GetCell(x, z).IsRelevantForVisibility())
-    {
-        // the idea is that the traversal must not flip into opposite direction
-        if ((directionMask & DirectionFlags::Left) != 0) IterateRecursive(x - 1, z, directionMask & DirectionFlags::NotRight);
-        if ((directionMask & DirectionFlags::Right) != 0) IterateRecursive(x + 1, z, directionMask & DirectionFlags::NotLeft);
-        if ((directionMask & DirectionFlags::Up) != 0) IterateRecursive(x, z - 1, directionMask & DirectionFlags::NotDown);
-        if ((directionMask & DirectionFlags::Down) != 0) IterateRecursive(x, z + 1, directionMask & DirectionFlags::NotUp);
-    }
-}
-
-
 void VisibilityTileGrid::Run(const Vector& cameraPos, const Frustum& frustum, ProfilingStats& out_stats)
 {
 	m_cameraIsland = 0;
@@ -157,7 +136,10 @@ void VisibilityTileGrid::Run(const Vector& cameraPos, const Frustum& frustum, Pr
     }
 
 	m_cameraIsland = camCell.m_visibilityIsland;
-    IterateRecursive(camTileX, camTileY, DirectionFlags::All);
+    for (int z = 0; z < m_sizeZ; ++z)
+        for (int x = 0; x < m_sizeX; ++x)
+            m_result[z * m_sizeX + x] = IsIslandVisible(m_srcGrid->GetCell(x, z).m_visibilityIsland)
+                ? VisitedFlags::Visible | VisitedFlags::Visited : VisitedFlags::Visited;
 	m_result[camTileY * m_sizeX + camTileX] |= VisitedFlags::Camera;
 
     out_stats.m_debugString = ToString();

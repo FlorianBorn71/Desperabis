@@ -5,12 +5,16 @@
 #include <Renderer/Camera.h>
 #include <Renderer/Renderable.h>
 #include <Renderer/RenderableInstance.h>
+#include <Renderer/TextMesh.h>
 #include <Renderer/IGraphicsRuntimeObject.h>
 #include <Asset/AssetManager.h>
 #include <Asset/Texture.h>
 #include <Asset/ModelGeometry.h>
 #include <Asset/ModelAnim.h>
 #include <Scene/Scene.h>
+#include <cstring>
+#include <cmath>
+#include <stdexcept>
 
 static const DepthWriteMode BlendModeToDepthMode[(int)TransparencyMode::TransparencyModeCount] =
 {
@@ -65,6 +69,11 @@ void RenderContextDX11::EndRendering()
 }
 
 
+void RenderContextDX11::RenderHudGeometry()
+{
+    m_rendererDX11.RenderHudGeometry(m_elements, m_settings, m_profiling);
+}
+
 void RenderContextDX11::SetBlendState(TransparencyMode mode)
 {
     // blend mode:
@@ -76,8 +85,106 @@ void RenderContextDX11::SetBlendState(TransparencyMode mode)
     m_d3dContext->OMSetDepthStencilState(m_rendererDX11.m_depthState[(int)dsMode].Get(), 0);
 }
 
+void RenderContextDX11::BeginScissorRect(const ScissorRect& rect)
+{
+    if (rect.left > rect.right || rect.top > rect.bottom)
+    {
+        throw std::invalid_argument("Scissor rectangle edges must be ordered.");
+    }
+    m_d3dContext->RSGetState(m_savedScissorRasterizer.ReleaseAndGetAddressOf());
+    CD3D11_RASTERIZER_DESC desired(D3D11_DEFAULT);
+    if (m_savedScissorRasterizer) { m_savedScissorRasterizer->GetDesc(&desired); }
+    desired.ScissorEnable = TRUE;
+    D3D11_RASTERIZER_DESC cached{};
+    if (m_rendererDX11.m_scissorRasterizerState) { m_rendererDX11.m_scissorRasterizerState->GetDesc(&cached); }
+    if (std::memcmp(&desired, &cached, sizeof(desired)) != 0)
+    {
+        ComPtr<ID3D11RasterizerState> state;
+        if (FAILED(m_rendererDX11.m_d3dDevice->CreateRasterizerState(&desired, &state)))
+        {
+            throw std::runtime_error("Could not create the scissor rasterizer state.");
+        }
+        m_rendererDX11.m_scissorRasterizerState = std::move(state);
+    }
+    m_savedScissorRectCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    m_d3dContext->RSGetScissorRects(&m_savedScissorRectCount, m_savedScissorRects);
+    const D3D11_RECT clip{rect.left, rect.top, rect.right, rect.bottom};
+    m_d3dContext->RSSetScissorRects(1, &clip);
+    m_d3dContext->RSSetState(m_rendererDX11.m_scissorRasterizerState.Get());
+}
+
+void RenderContextDX11::EndScissorRect()
+{
+    m_d3dContext->RSSetState(m_savedScissorRasterizer.Get());
+    m_d3dContext->RSSetScissorRects(m_savedScissorRectCount, m_savedScissorRects);
+    m_savedScissorRasterizer.Reset();
+}
+
+void RenderContextDX11::RenderTextMeshes(const std::vector<const TextMeshInstance*>& instances)
+{
+    if (instances.empty())
+    {
+        return;
+    }
+
+    RenderTargetDX11* renderTarget = m_rendererDX11.GetRenderTarget<RenderTargetDX11>(RenderTargetPassType::MainView);
+    assert(renderTarget != nullptr);
+    renderTarget->BindAsTarget(false);
+    m_d3dContext->OMSetBlendState(
+        m_rendererDX11.m_blendState[(int)TransparencyMode::AlphaBlended].Get(), nullptr, 0xFFFFFFFFu);
+    m_d3dContext->OMSetDepthStencilState(m_rendererDX11.m_depthState[(int)DepthWriteMode::None].Get(), 0);
+    m_rendererDX11.m_textShader.Bind(m_d3dContext.Get());
+    m_d3dContext->PSSetSamplers(0, 1, m_rendererDX11.m_samplerStateClamp.GetAddressOf());
+
+    for (const TextMeshInstance* instance : instances)
+    {
+        if (instance == nullptr || !instance->GetVisible() || instance->GetMesh() == nullptr)
+        {
+            continue;
+        }
+
+        TextMesh& mesh = *instance->GetMesh();
+        if (!mesh.IsValid()) { continue; }
+        mesh.CreateRuntimes(m_rendererDX11);
+        NativeTextMeshObjectDX11* nativeMesh = mesh.GetNativeRuntimeObj<NativeTextMeshObjectDX11>();
+        assert(nativeMesh != nullptr);
+
+        for (const NativeTextMeshBatchDX11& batch : nativeMesh->m_batches)
+        {
+            NativeTextureObjectDX11* nativeTexture = batch.m_atlasTexture->GetNativeRuntimeObj<NativeTextureObjectDX11>();
+            if (nativeTexture == nullptr)
+            {
+                continue;
+            }
+
+            m_rendererDX11.m_textShader.UpdateConstants(m_d3dContext.Get(),
+                static_cast<float>(renderTarget->m_width), static_cast<float>(renderTarget->m_height),
+                {instance->GetPosition().x - renderTarget->m_viewport.TopLeftX,
+                 instance->GetPosition().y - renderTarget->m_viewport.TopLeftY},
+                instance->GetTintColor(), instance->GetScale(), batch.m_useTextureColor);
+            m_d3dContext->PSSetShaderResources(0, 1, nativeTexture->m_nativeTexView.GetAddressOf());
+            const UINT stride = sizeof(TextVertex);
+            const UINT offset = 0;
+            m_d3dContext->IASetVertexBuffers(0, 1, batch.m_vertexBuffer.GetAddressOf(), &stride, &offset);
+            m_d3dContext->IASetIndexBuffer(batch.m_indexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+            m_d3dContext->DrawIndexed(batch.m_indexCount, 0, 0);
+            ++m_profiling.m_numDrawCalls;
+            m_profiling.m_numTriangles += static_cast<int>(batch.m_indexCount / 3);
+        }
+    }
+
+    m_previousMesh = nullptr;
+    m_previousTexture = nullptr;
+    m_lastMaterialHash = 0xffffffff;
+}
+
 void RenderContextDX11::SetGeometryPassType(GeometryPassType pass)
 {
+    if (m_waterCullDisabled && pass != GeometryPassType::MirrorReceiver)
+    {
+        m_d3dContext->RSSetState(m_savedWaterRasterizer.Get());
+        m_waterCullDisabled = false;
+    }
     // vertex and pixel shader
     if (pass == GeometryPassType::InstancesInFlames)
     {
@@ -106,7 +213,14 @@ void RenderContextDX11::TrackGlobals()
     m_isStereo = camera->IsStereo();
 
 	const RenderingSettings& settings = m_settings;
+    if (!std::isfinite(settings.specularAmount) || settings.specularAmount < 0.f ||
+        !std::isfinite(settings.specularExponent) || settings.specularExponent <= 0.f)
+    {
+        throw std::invalid_argument("Specular lighting requires a finite nonnegative amount and a finite positive exponent.");
+    }
     Renderer::GlobalsData& globals(m_rendererDX11.m_globalsData);
+    globals.specularAmount = settings.dynamicLights ? settings.specularAmount : 0.f;
+    globals.specularExponent = settings.specularExponent;
     if (m_renderTargetPass == RenderTargetPassType::MainView)
     {
 		globals.gamma = settings.gamma;
@@ -136,8 +250,21 @@ void RenderContextDX11::TrackGlobals()
     float fRTWidth = (float)renderTarget->m_width;
     float fRTHeight = (float)renderTarget->m_height;
     globals.renderTargetSize = { fRTWidth, fRTHeight, 1.f / fRTWidth, 1.f / fRTHeight };
+    D3D11_TEXTURE2D_DESC textureDesc{};
+    renderTarget->m_renderTargetTexture->GetDesc(&textureDesc);
+    globals.viewportOriginAndTextureInvSize = { renderTarget->m_viewport.TopLeftX,
+        renderTarget->m_viewport.TopLeftY, 1.f / textureDesc.Width, 1.f / textureDesc.Height };
     float fogFalloff = m_elements.m_fogFalloff;
-    globals.fogParameter = { m_elements.m_fogColor.x, m_elements.m_fogColor.y, m_elements.m_fogColor.z,  fogFalloff }; // matches clear color
+    globals.fogParameter = { m_elements.m_fogColor.x, m_elements.m_fogColor.y, m_elements.m_fogColor.z,  fogFalloff };
+    globals.fogDistanceOffset = 0.f;
+    globals.fogOnUnlit = 0.f;
+    if (settings.fogOverride)
+    {
+        const auto& fog = *settings.fogOverride;
+        globals.fogParameter = { fog.color.x, fog.color.y, fog.color.z, fog.falloff };
+        globals.fogDistanceOffset = fog.distanceOffset;
+        globals.fogOnUnlit = fog.affectUnlit ? 1.f : 0.f;
+    }
     globals.ambientColor = { m_elements.m_ambientColor.x, m_elements.m_ambientColor.y, m_elements.m_ambientColor.z, m_elements.m_ambientNrmlContribution };
 #ifdef ENABLE_ADVANCED_RENDERING
     assert(m_elements.m_visibileLights.size() <= RendererDX11::MaxVisibleLights);
@@ -181,10 +308,12 @@ void RenderContextDX11::TrackGlobals()
     }
 
     renderTarget->BindAsTarget(true);
-    float clearcolor[4] = { 
-        pow(m_elements.m_fogColor.x, settings.gamma),
-		pow(m_elements.m_fogColor.y, settings.gamma),
-		pow(m_elements.m_fogColor.z, settings.gamma), 0 };
+    const auto clear = settings.clearColorOverride.value_or(
+        Vector4{globals.fogParameter.x, globals.fogParameter.y, globals.fogParameter.z, 0});
+    float clearcolor[4] = {
+        pow(clear.x, settings.gamma),
+        pow(clear.y, settings.gamma),
+        pow(clear.z, settings.gamma), clear.w };
 
     renderTarget->Clear(clearcolor);
 
@@ -271,6 +400,11 @@ void RenderContextDX11::BeginWaterRendering()
 
 void RenderContextDX11::EndWaterRendering()
 {
+    if (m_waterCullDisabled)
+    {
+        m_d3dContext->RSSetState(m_savedWaterRasterizer.Get());
+        m_waterCullDisabled = false;
+    }
     // unbind mirror rt
     ID3D11ShaderResourceView* nullView = nullptr;
 	m_d3dContext->PSSetShaderResources(0, 1, &nullView);
@@ -285,8 +419,75 @@ void RenderContextDX11::PrepareRefraction(bool firstTimeRefraction)
     }
 }
 
+void RenderContextDX11::RenderDistortedSphere(const RenderableInstance& instance, int drawCallIndex)
+{
+    const auto* renderable = instance.GetRenderable();
+    if (!renderable || drawCallIndex < 0 || drawCallIndex >= static_cast<int>(renderable->m_drawCalls.size()))
+    {
+        throw std::invalid_argument("Distorted spheres require a renderable radial-mask draw call.");
+    }
+    const auto& material = drawCallIndex < static_cast<int>(instance.m_materialOverride.size()) ?
+        instance.m_materialOverride[drawCallIndex] : renderable->m_drawCalls[drawCallIndex].m_material;
+    const auto* texture = material.m_texture ?
+        material.m_texture->GetNativeRuntimeObj<NativeTextureObjectDX11>() : nullptr;
+    if (!texture || !texture->m_atlasDataBuffer)
+    {
+        throw std::invalid_argument("Distorted spheres require a radial-mask texture with atlas coordinates.");
+    }
+    ComPtr<ID3D11PixelShader> previousShader;
+    ComPtr<ID3D11Buffer> previousAtlas;
+    ComPtr<ID3D11ShaderResourceView> previousScene;
+    ComPtr<ID3D11SamplerState> previousSampler;
+    ComPtr<ID3D11BlendState> previousBlend;
+    ComPtr<ID3D11DepthStencilState> previousDepth;
+    float blendFactor[4];
+    UINT sampleMask, stencilReference;
+    m_d3dContext->PSGetShader(previousShader.GetAddressOf(), nullptr, nullptr);
+    m_d3dContext->PSGetConstantBuffers(3, 1, previousAtlas.GetAddressOf());
+    m_d3dContext->PSGetShaderResources(2, 1, previousScene.GetAddressOf());
+    m_d3dContext->PSGetSamplers(1, 1, previousSampler.GetAddressOf());
+    m_d3dContext->OMGetBlendState(previousBlend.GetAddressOf(), blendFactor, &sampleMask);
+    m_d3dContext->OMGetDepthStencilState(previousDepth.GetAddressOf(), &stencilReference);
+    ID3D11ShaderResourceView* empty = nullptr;
+    m_d3dContext->PSSetShaderResources(0, 1, &empty);
+    m_d3dContext->PSSetShaderResources(2, 1, &empty);
+    m_previousTexture = nullptr;
+    m_rendererDX11.CopyFrameBuffer();
+    m_d3dContext->PSSetShaderResources(2, 1, m_rendererDX11.m_frameBufferCopy.m_nativeTexView.GetAddressOf());
+    m_d3dContext->PSSetSamplers(1, 1, m_rendererDX11.m_samplerStateClamp.GetAddressOf());
+    m_d3dContext->PSSetShader(m_rendererDX11.m_pixelShaderDistortedSphere.Get(), nullptr, 0);
+    m_d3dContext->PSSetConstantBuffers(3, 1, texture->m_atlasDataBuffer.GetAddressOf());
+    SetBlendState(TransparencyMode::Opaque);
+    // Replace scene color without making transparent lenses occlude later transparency.
+    m_d3dContext->OMSetDepthStencilState(m_rendererDX11.m_depthState[
+        (int)BlendModeToDepthMode[(int)material.m_transparencyType]].Get(), 0);
+    RenderInstance<GeometryPassType::Instances>(&instance, material.m_transparencyType, drawCallIndex, false);
+    m_d3dContext->PSSetShader(previousShader.Get(), nullptr, 0);
+    m_d3dContext->PSSetConstantBuffers(3, 1, previousAtlas.GetAddressOf());
+    m_d3dContext->PSSetShaderResources(2, 1, previousScene.GetAddressOf());
+    m_d3dContext->PSSetSamplers(1, 1, previousSampler.GetAddressOf());
+    m_d3dContext->OMSetBlendState(previousBlend.Get(), blendFactor, sampleMask);
+    m_d3dContext->OMSetDepthStencilState(previousDepth.Get(), stencilReference);
+}
+
 void RenderContextDX11::PrepareWaterRendering(const VisibilityResult::VisibleWaterLevel& water)
 {
+    if (!m_waterCullDisabled)
+    {
+        m_d3dContext->RSGetState(m_savedWaterRasterizer.ReleaseAndGetAddressOf());
+        CD3D11_RASTERIZER_DESC desired(D3D11_DEFAULT);
+        if (m_savedWaterRasterizer) { m_savedWaterRasterizer->GetDesc(&desired); }
+        desired.CullMode = D3D11_CULL_NONE;
+        D3D11_RASTERIZER_DESC cached{};
+        m_rendererDX11.m_waterRasterizerState->GetDesc(&cached);
+        if (std::memcmp(&desired, &cached, sizeof(cached)) != 0)
+        {
+            ThrowIfFailed(m_rendererDX11.m_d3dDevice->CreateRasterizerState(
+                &desired, m_rendererDX11.m_waterRasterizerState.ReleaseAndGetAddressOf()));
+        }
+        m_d3dContext->RSSetState(m_rendererDX11.m_waterRasterizerState.Get());
+        m_waterCullDisabled = true;
+    }
     RendererDX11::WaterShaderConstants& waterData(m_rendererDX11.m_waterConstants);
 
     // bind the correct texture
@@ -402,4 +603,3 @@ void RenderContextDX11::RenderPostEffects()
     }
 }
 #endif // ENABLE_ADVANCED_RENDERING
-

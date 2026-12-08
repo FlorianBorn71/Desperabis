@@ -20,7 +20,7 @@ public:
 
     ComPtr<ID3D11Texture2D> m_nativeTex;
     ComPtr<ID3D11ShaderResourceView> m_nativeTexView;
-    ComPtr<ID3D11Buffer> m_atlasDataBuffer; // TextureAtlasCBData
+    ComPtr<ID3D11Buffer> m_atlasDataBuffer; // Two TextureAtlasCBData entries; ordinary textures use entry 0.
 };
 
 class RenderTargetDX11 : public IRenderTarget

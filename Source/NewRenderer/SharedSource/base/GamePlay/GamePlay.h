@@ -22,24 +22,22 @@ namespace GamePlay
         SpriteTorchlightTransparent,
         DepthSprite,
 
-        // vector shaded?
-        VectorBrightness0 = 20,
-        VectorBrightness1 = 21,
-        VectorBrightness2 = 22, // after burning
-        VectorBrightness3 = 23,
-        VectorBrightness4 = 24,
-        VectorBrightness5 = 25,
-        VectorBrightness6 = 26,
-        VectorBrightness7 = 27,
+        VectorWaterTint = 20,
+        VectorLavaTint = 21,
+        VectorOilTint = 22, // also the post-burning state
+        VectorFullbright = 23,
+        VectorBlueTint = 24,
+        VectorRedLavaTint = 25,
+        Type26 = 26,
+        Type27 = 27,
 
-        // vector shaded?
-        Type30 = 30,
-        Type31 = 31,
-        Type32 = 32,
-        Type33 = 33,
-        Type34 = 34,
-        Type35 = 35,
-        Type36 = 36,
+        VectorBrightness0 = 30,
+        VectorBrightness1 = 31,
+        VectorBrightness2 = 32,
+        VectorBrightness3 = 33,
+        VectorBrightness4 = 34,
+        VectorBrightness5 = 35,
+        VectorBrightness6 = 36,
         Type37 = 37, // submarine window
 
 		FirstVectorBurning = 50,
@@ -60,6 +58,9 @@ namespace GamePlay
     {
         None = 0,
 
+        BouncingObject = 1,
+        FireballProjectile = 4,
+        FadingParticle = 5,
         Pillar = 8,
         LightSource = 9,
         Door = 10,
@@ -70,6 +71,7 @@ namespace GamePlay
         Flies = 16, // a few instances in both forest levels
         BatOutdoor = 17, // Unlike 'Bat' does not collide with walls?
         FireFly = 19,
+        FireParticle = 21,
         BurningFireplace = 22, // e.g. lorry rails
         PulsatingLight = 23, // fireball, but also others
         SmokeFading = 24, // e.g. for fire
@@ -97,10 +99,12 @@ namespace GamePlay
         RopeSwitch = 52, // The one that hangs in level 23, but also used for endboss legs?! For the animation?
         Switch3 = 53, // The one that rotates in swamp level 24
         UnderwaterPlants = 54, // is this a switch?!
-        Switch4 = 56, // The one that rotates in level 31
+        UnderwaterTextureNoise = 55,
+        RotatingSwitch = 56,
         MetalPole = 57, // the one to open door in submarine level 32. Also used for the torchlight that you can carry.
         KeyInBucket = 58, // level 33
         Dragon = 60, // only level 15?
+        DragonDying = 61,
         DragonHead = 62, // only level 15?
         DiggableGround = 63,
         Buried = 64,
@@ -131,13 +135,16 @@ namespace GamePlay
         EndBossFeeler = 93,
         EndBossBody = 94,
         BreakableGround = 95, // In final level 26, where endboss falls down
+        FallingGroundFragment = 96,
+        BossPitTrap = 97,
         Moon = 100,
         WaterDrop = 101,
         UnderwaterColorAnim = 104, // underwater vertex color animation
-        LeafParticle1 = 109,
+        AirborneLeaf = 109,
         FogParticle = 110,
-        LeafParticle2 = 112, // what is the difference? Both in Level 10
-        RoofDoorHandler = 113,
+        GroundLeaf = 112,
+        RainEmitter = 113,
+        RainDrop = 114,
         NeonLights = 116, // in museum
         SwimmingParticles = 117, // underwater with large Octopus
         BurriedVerticalDoor = 119, // level 23
@@ -155,6 +162,9 @@ namespace GamePlay
         ClimbableLadder = 133, // e.g. at Octopus
         CurtainOpens = 134, // the curtains that open on proximity in witch-level 90
         Meteor = 135, // The meteor in the meteor cutscene
+        MeteorImpact = 136,
+        DormantMeteorDebris = 137,
+        MeteorFireWave = 138,
         SpawnInCrater = 139, // not exactly sure what it is, but it is invisble objects in the meteor crater (many of them)
         RotatingMachineCenter = 140, // e.g. level 22
         Submarine = 141,
@@ -163,8 +173,9 @@ namespace GamePlay
         PuzzleGameTile = 145, // level 35
         PuzzleGameHandler = 147,
         PuzzleSpool = 149, // the ones with roman numbers in level 35
-        OpeningCreviceWithExit = 150, // the one that opens in level 25
-        OpeningCrevice = 152, // the one that opens in level 25
+        CreviceFallTrigger = 150,
+        CreviceOpening = 151,
+        CreviceSegment = 152,
         FlushingFishes = 153, // at the flush for flushing the fish, probably controls the water level
         SomethingWithTheFishes  = 154, // the water in the cave
         GrandfatherClock = 155, // level 35
@@ -187,9 +198,11 @@ namespace GamePlay
         DestroyableRoof = 182, // roof part that is destroyed by lightning in level 36
         RoofTopThunderHandler2 = 183, // not sure what this does
         RoofTopThunderHandler3 = 184, // not sure what this does
+        PeriodicGlobalSound = 158, // Church bell in level 19; periodic sound without distance attenuation.
         AmbientSoundPosition = 190, // Used in various places for occasional 3d sound
         LavaSmoke = 200, // Probably turns off itself when flooded
         TrackFireAnimation = 202,
+        FireballImpact = 204,
         TriggerObject = 205, // inside Cathedral
         WitchHead = 207,
         BuyItem = 208,
@@ -197,18 +210,19 @@ namespace GamePlay
         CrystalBallTableInCutScene = 211, // for the crystal ball
         SkullInCutScene = 212, // the skull in the crystal ball
         // unknowns:
-        Behavior_102 = 102, // Something in the ending village cutscene. Multiple instances assigned to the trees
-        Behavior_111 = 111, // Something in the ending village cutscene. One instance assigned to the shovel
-        Behavior_108 = 108, // could be thunder or leaf particles gen (assigned once to tree in level 10)
-        Behavior_148 = 148, // something I could not locate in level 35
-        Behavior_158 = 158, // Something in the cathedral outdoor (level 19), assigned to tree model
-        Behavior_161 = 161, // Something in the ending merlin cutscene
-        Behavior_170 = 170, // Something in the ending village cutscene. 2 instances assigned to grates
-        Behavior_178 = 178, // the barrel in the staircase, probably manages the staircase up/down teleport
+        LightningGenerator = 102,
+        EndingSequenceTrigger = 111,
+        WindController = 108,
+        PuzzleTileTrigger = 148,
+        RandomAttachmentYaw = 161,
+        ObjectPoseSequence = 170,
+        DistanceSkyToggle = 178,
         Behavior_201 = 201, // could be thunder or leaf particles gen (assigned once to decoration in level 10)
-        Behavior_206 = 206, // could be witch-manager
-        Behavior_209 = 209, // could be witch-manager
-        Behavior_255 = 255, // Something in museum cutscene
+        ForceWeaponSelection = 206,
+        WitchMouthAnimation = 209,
+        IntroCredits = 255,
+        SubmarineNavigationHint = 213, // Modern-only route marker.
+        UnderwaterMistParticle = 214, // Modern-only suspended point cloud.
     };
 
     enum class CollisionType
@@ -272,16 +286,18 @@ namespace GamePlay
         VaseToGrab = 92,
         MirrorToGrab = 93,
         LightSensor = 94, // for the reflected light
+        MercuryRaySegment = 95,
         LevelEnd = 100,
         RotatingBlades = 103,
         WaterRecharge = 105, // at fountain
         Type_107 = 107, // unknown, two trees in level 10, but no behavior
-        CutSceneCloud = 110, // in end cut scene
+        RenderSuppressed = 110, // Native draw exclusion, including ending pose templates.
         SwimmingParticles = 117, // underwater with large Octopus
         Teleporter = 120, // various teleporter to jump between map parts in level 10 and 36
         SarcophagusWithBones = 121, // reveals bones to feed dogs
         BurnableOilPuddle = 125,
         CeilingConcreteSlabStake = 126, // level 23 - the wood that holds CeilingConcreteSlab
+        FountainWater = 130,
         CrackingSubmarineWindow = 144,
         PuzzleSpool = 149, // the ones with roman numbers in level 35
         GrandfatherClockItem = 155, // level 35
@@ -301,7 +317,8 @@ namespace GamePlay
         Stone = 5,
         TrapOrPole = 6,
         Electricity = 7,
-        Showel = 8
+        Showel = 8,
+        ShopGold = 10
     };
 
 	enum class VisibilityFilter : uint32_t
@@ -346,13 +363,31 @@ namespace GamePlay
         int LogLineBestMatch(int line, std::wstringstream& wss) const;
 
         inline bool Isvalid() const { return GetHealth() != 0; }
+        // Native draw entry 1E48:A6ED excludes collision 110, including live pose-template records.
+        inline bool IsRenderSuppressed() const { return GetCollisionType() == CollisionType::RenderSuppressed; }
         inline DisplayType GetDisplayType() const { return (DisplayType)m_go.m_rawBytes[51]; }
 
         inline int GetModelId() const { return (int)m_go.m_rawBytes[0]; }
         inline int GetModelAnim() const { return (int)m_go.m_rawBytes[1] - 1; }
- 		inline int GetModelAnim2() const { return (int)m_go.m_rawBytes[1] - 1; } // same as anim
+        inline int GetModelAnim2() const
+        {
+            const int frame = m_go.m_rawBytes[2];
+            if (frame > 10)
+            {
+                return (frame - 1) / 5 - 2;
+            }
+            return GetModelAnim();
+        }
         inline int GetModelFrame() const { return (int)m_go.m_rawBytes[3] - 1; }
-		inline int GetModelFrame2() const { return (int)m_go.m_rawBytes[2] - 1; }
+        inline int GetModelFrame2() const
+        {
+            const int frame = m_go.m_rawBytes[2];
+            if (frame > 10)
+            {
+                return (frame - 1) % 5;
+            }
+            return frame - 1;
+        }
         float GetAnimBlendWeight() const;
 		float GetSpriteTransparency() const;
 

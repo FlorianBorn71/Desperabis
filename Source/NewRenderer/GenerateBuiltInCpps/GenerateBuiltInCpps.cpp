@@ -5,8 +5,30 @@
 #include <iostream>
 #include <IO/BuiltInCppGenerator.h>
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 4 && std::string_view(argv[1]) == "--samples")
+    {
+        const std::filesystem::path source = argv[2];
+        std::vector<std::filesystem::path> files;
+        std::vector<std::string> names;
+        files.push_back(source / "S_TAB.PRB");
+        names.push_back("SAMP\\S_TAB.PRB");
+        for (const int track : {1, 6, 10, 11, 14, 20})
+        {
+            const auto name = "MUSIC" + std::to_string(track) + ".WAV";
+            files.push_back(source / name);
+            names.push_back("SAMP\\" + name);
+        }
+        for (int sample = 1; sample <= 129; ++sample)
+        {
+            const auto name = "SOUND" + std::to_string(sample) + ".SMP";
+            files.push_back(source / name);
+            names.push_back("SAMP\\" + name);
+        }
+        BuiltInCppFileGenerator::GenerateCpp(argv[3], "RegisterFiles_BuiltInSAMP", files, names);
+        return 0;
+    }
     std::filesystem::path cwd = std::filesystem::current_path();
 
     //////////////////////////////////////////////////////////////////////
@@ -47,19 +69,18 @@ int main()
         // shaders:
         std::filesystem::path csoPath = cwd;
 		csoPath.append("..\\AdditionalAssets\\shaderbins");
-        std::filesystem::path additionalAssetPath = cwd;
-        additionalAssetPath.append("..\\AdditionalAssets");
-
         std::filesystem::path cppOutPath = cwd;
         cppOutPath.append("..\\SharedSource\\DX11");
 		assert(std::filesystem::exists(cppOutPath));
-        assert(std::filesystem::exists(additionalAssetPath));
         assert(std::filesystem::exists(csoPath));
 
 		std::vector<std::filesystem::path> listOfFiles;
 		std::vector<std::string> outFiles;
         listOfFiles.push_back(csoPath / "StandardGeometry_VS.cso"); outFiles.push_back("StandardGeometry_VS.cso");
         listOfFiles.push_back(csoPath / "StandardGeometry_PS.cso"); outFiles.push_back("StandardGeometry_PS.cso");
+        listOfFiles.push_back(csoPath / "Text_VS.cso"); outFiles.push_back("Text_VS.cso");
+        listOfFiles.push_back(csoPath / "Text_PS.cso"); outFiles.push_back("Text_PS.cso");
+        listOfFiles.push_back(csoPath / "DistortedSphere_PS.cso"); outFiles.push_back("DistortedSphere_PS.cso");
         listOfFiles.push_back(csoPath / "MirrorReceiver_VS.cso"); outFiles.push_back("MirrorReceiver_VS.cso");
         listOfFiles.push_back(csoPath / "MirrorReceiver_PS.cso"); outFiles.push_back("MirrorReceiver_PS.cso");
         listOfFiles.push_back(csoPath / "Corona_VS.cso"); outFiles.push_back("Corona_VS.cso");
@@ -68,16 +89,39 @@ int main()
 		listOfFiles.push_back(csoPath / "InFlames_VS.cso"); outFiles.push_back("InFlames_VS.cso");
 		listOfFiles.push_back(csoPath / "InFlames_PS.cso"); outFiles.push_back("InFlames_PS.cso");
 
-        listOfFiles.push_back(additionalAssetPath / "textures/water-normal.dds"); outFiles.push_back("textures/water-normal.dds");
-        listOfFiles.push_back(additionalAssetPath / "textures/mainlens.dds"); outFiles.push_back("textures/mainlens.dds");
-        listOfFiles.push_back(additionalAssetPath / "textures/flare13.dds"); outFiles.push_back("textures/flare13.dds");
-
         BuiltInCppFileGenerator::GenerateCpp(
             cppOutPath / "BuiltInShaders_Release.cpp",
             "RegisterFiles_BuiltInShaders",
             listOfFiles,
             outFiles
         );
+    }
+
+    //////////////////////////////////////////////////////////////////////
+    // Additional textures and strings (renderer-independent)
+    //////////////////////////////////////////////////////////////////////
+    if (true)
+    {
+        const auto additionalAssetPath = cwd / "..\\AdditionalAssets";
+        const auto cppOutPath = cwd / "..\\SharedSource\\IO\\builtin";
+        assert(std::filesystem::exists(additionalAssetPath));
+        assert(std::filesystem::exists(cppOutPath));
+
+        std::cout << "Generate Textures\n";
+        const std::vector<std::filesystem::path> textures{
+            additionalAssetPath / "textures\\water-normal.dds",
+            additionalAssetPath / "textures\\mainlens.dds",
+            additionalAssetPath / "textures\\flare13.dds" };
+        const std::vector<std::string> textureNames{
+            "textures/water-normal.dds", "textures/mainlens.dds", "textures/flare13.dds" };
+        BuiltInCppFileGenerator::GenerateCpp(
+            cppOutPath / "BuiltInTextures.cpp", "RegisterFiles_BuiltInTextures", textures, textureNames);
+
+        std::cout << "Generate Strings\n";
+        const std::vector<std::filesystem::path> strings{ additionalAssetPath / "Strings.json" };
+        const std::vector<std::string> stringNames{ "Strings.json" };
+        BuiltInCppFileGenerator::GenerateCpp(
+            cppOutPath / "BuiltInStrings.cpp", "RegisterFiles_BuiltInStrings", strings, stringNames);
     }
 
     //////////////////////////////////////////////////////////////////////

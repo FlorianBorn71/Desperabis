@@ -2,7 +2,9 @@
 #include <DesperabisCommon.h>
 #include <Scene/Transformable.h>
 #include <Renderer/DrawCall.h>
+#include <Renderer/RendererCommon.h>
 #include <Asset/ModelGeometry.h>
+#include <optional>
 
 class D_IMPEXP RenderableInstance
 {
@@ -36,7 +38,7 @@ public:
         return (m_usedTransparencies & TransparencyModeMask::AllWaterReceiver) != TransparencyModeMask::None;
     }
 
-    bool RetrieveWaterProperties(bool& useReflection, float& waterHeight) const;
+    bool RetrieveWaterProperties(bool& useReflection, float& waterHeight, int drawCallIndex = -1) const;
 
     void SetDebugSelection(bool status)
     {
@@ -69,6 +71,11 @@ public:
 	BoundingVolume& ModifyGlobalBounds() { return m_globalBounds; }
 
     void UpdateGlobalBounds();
+    void SetVisibilityIsland(uint8_t island)
+    {
+        m_visibilityIslandOverride = island;
+        m_globalBounds.m_visibilityIsland = island;
+    }
     inline const Matrix4& GetTransform() const { return m_transform; }
 	void SetTranslation(const Vector& pos);
 	void SetTransform(const Vector& pos, const Vector& eulerRot, float scale = 1.f);
@@ -85,6 +92,7 @@ public:
 	std::vector<DrawCallMaterial>& GetMaterialOverrides() { return m_materialOverride; }
     const std::vector<DrawCallMaterial>& GetMaterialOverrides() const { return m_materialOverride; }
     std::vector<DrawCallMaterial>& GetOrCreateMaterialOverrides();
+    void SetSourcePrimitiveCount(int count);
 
     // sorting/visibility
 	uint32_t ComputeOpaqueSortingHash() const;
@@ -96,12 +104,12 @@ protected:
     const Scene* m_ownerScene = nullptr;
     bool m_visible = true;
 	bool m_globalBoundsDirty = true;
-	bool m_subInstancesDirty = true;
 	uint32_t m_visibilityFilterMask = 0xffffffff;
     TransparencyModeMask m_usedTransparencies = TransparencyModeMask::None; // used transparencies across all draw calls
 	Vector m_localPos, m_localOri; // only relevant for sub instances
     Matrix4 m_transform;
     BoundingVolume m_globalBounds;
+    std::optional<uint8_t> m_visibilityIslandOverride;
 
     const Renderable* m_renderable = nullptr;
     const Renderable* m_blendToRenderable = nullptr;
@@ -111,10 +119,11 @@ public:
     float m_blendWeight = 0.f;
     float m_uniformScale = 1.f;
     float m_fireIntensity = 0.f;
+    bool m_foreground = false;
+    RenderOrder m_renderOrder = RenderOrder::Normal;
     Color4 m_tintColor = { 255,255,255,255 };
 #ifdef _DEBUG
     std::string m_debugName;
     bool m_debugColorTint = false;
 #endif
 };
-

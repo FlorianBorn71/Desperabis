@@ -3,6 +3,8 @@
 #include <Renderer/Renderer.h>
 #include <DX11/DX11Decls.h>
 #include <DX11/NativeTextureDX11.h>
+#include <DX11/TextShaderDX11.h>
+#include <functional>
 
 
 inline void ThrowIfFailed(HRESULT hr)
@@ -21,17 +23,30 @@ public:
     ~RendererDX11() = default;
 
     FUTURE(void) Initialize(ID3D11Device3* device, ID3D11DeviceContext3* context, ID3D11RenderTargetView1* colorView, ID3D11DepthStencilView* dsView, const D3D11_VIEWPORT& viewport);
-    void Deinitialize();
+	void Deinitialize();
+	void ReleaseWindowSizeDependentResources();
 	void ReInitialize(ID3D11RenderTargetView1* colorView, ID3D11DepthStencilView* dsView, const D3D11_VIEWPORT& viewport);
+    // Retained for one render; nullptr hides the preview. World depth is discarded after post-effects.
+    void SetItemPreview(std::shared_ptr<const RenderableInstance> instance, bool isSprite, const D3D11_VIEWPORT& viewport);
+    // One-shot camera-space presentation after world effects, before pickup preview and HUD text.
+    void SetWeaponDraw(std::function<void(const VisibilityResult&, const RenderingSettings&, ProfilingStats&)> draw) { m_weaponDraw = std::move(draw); }
+    // Final fullscreen RGB multiplication. The caller retains the texture; nullptr selects plain white.
+    // White tint disables the pass, regardless of texture. Render after all scene and UI draws.
+    void SetVignette(const Texture* texture, const Color4& tint) { m_vignetteTexture = texture; m_vignetteTint = tint; }
+    void RenderVignette(ProfilingStats& stats);
+    VisibilityResult::VisibleWaterLevel PrepareWeaponReflection(const VisibilityResult& world, float height,
+        const RenderingSettings& settings, ProfilingStats& stats);
 
-    virtual void RenderSceneElements(const VisibilityResult& elements, const RenderingSettings& renderSettings, ProfilingStats& stats) override final;
+	virtual void RenderSceneElements(const VisibilityResult& elements, const RenderingSettings& renderSettings, ProfilingStats& stats) override final;
 
     virtual void CreateTexture(Texture& tex, TextureLoadingContext& data) override final;
     virtual void CloneTextureRuntime(Texture& tex, Texture& sourcetex) override final;
     std::shared_ptr<IGraphicsRuntimeObject> CreateModelBuffers(ModelConversionContext& data);
+    virtual std::shared_ptr<IGraphicsRuntimeObject> CreateTextMeshBuffers(const TextMesh& textMesh) override final;
 private:
     friend class RenderContextDX11;
 
+    void RenderHudGeometry(const VisibilityResult& world, const RenderingSettings& settings, ProfilingStats& stats);
     virtual void ConfigureVisibility(IVisibilityContext& visContext) override final;
     void CreateAtlasDataCB(Texture& tex, NativeTextureObjectDX11& runtime);
 #ifdef ENABLE_ADVANCED_RENDERING
@@ -49,6 +64,7 @@ private:
     ComPtr<ID3D11Buffer> m_constantBufferGlobals;
     ComPtr<ID3D11Buffer> m_constantBufferInstance;
     ComPtr<ID3D11Buffer> m_constantBufferMaterial;
+    ComPtr<ID3D11Buffer> m_constantBufferFlameAtlas;
 #ifdef ENABLE_ADVANCED_RENDERING
     struct WaterShaderConstants
     {
@@ -61,6 +77,7 @@ private:
     ComPtr<ID3D11Buffer> m_constantBufferLights;
     ComPtr<ID3D11Buffer> m_constantBufferWaterParams;
     ComPtr<ID3D11PixelShader> m_pixelShaderMirrorReceiver;
+    ComPtr<ID3D11PixelShader> m_pixelShaderDistortedSphere;
     ComPtr<ID3D11VertexShader> m_vertexShaderMirrorReceiver;
     ComPtr<ID3D11PixelShader> m_pixelShaderCorona;
     ComPtr<ID3D11VertexShader> m_vertexShaderCorona;
@@ -72,15 +89,28 @@ private:
     NativeTextureObjectDX11 m_coronaTextureFog;
     NativeTextureObjectDX11 m_frameBufferCopy;
 #endif
-    ComPtr<ID3D11VertexShader> m_vertexShader;
-    ComPtr<ID3D11PixelShader> m_pixelShader;
+	TextShaderDX11 m_textShader;
+	ComPtr<ID3D11VertexShader> m_vertexShader;
+	ComPtr<ID3D11PixelShader> m_pixelShader;
 	ComPtr<ID3D11VertexShader> m_vertexShaderFlames;
 	ComPtr<ID3D11PixelShader> m_pixelShaderFlames;
     ComPtr<ID3D11SamplerState> m_samplerStateWrap;
     ComPtr<ID3D11SamplerState> m_samplerStateClamp;
     ComPtr<ID3D11BlendState> m_blendState[(int)TransparencyMode::TransparencyModeCount];
     ComPtr<ID3D11DepthStencilState> m_depthState[(int)DepthWriteMode::DepthModeCount];
+    ComPtr<ID3D11RasterizerState> m_waterRasterizerState;
+    ComPtr<ID3D11RasterizerState> m_scissorRasterizerState;
+    ComPtr<ID3D11BlendState> m_vignetteBlendState;
+    const Texture* m_vignetteTexture = nullptr;
+    Color4 m_vignetteTint = {255,255,255,255};
+    std::shared_ptr<TextMesh> m_vignetteMesh;
+    const Texture* m_vignetteMeshTexture = nullptr;
+    Vector2 m_vignetteExtent = {};
 
     std::atomic_int32_t m_runtimeIdCounter = 0;
     bool m_isStereo = false;
+    std::shared_ptr<const RenderableInstance> m_itemPreview;
+    std::function<void(const VisibilityResult&, const RenderingSettings&, ProfilingStats&)> m_weaponDraw;
+    bool m_itemPreviewIsSprite = false;
+    D3D11_VIEWPORT m_itemPreviewViewport = {};
 };

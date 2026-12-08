@@ -13,7 +13,7 @@ cbuffer GlobalsConstantBuffer : register(b0)
     matrix ViewWorldMatLeftRight[2]; // view back to world
     matrix ProjMatLeftRight[2];
     matrix WorldViewProjMatLeftRight[2];
-    float Gamma, InverseGamma, fPadding1, fPadding2;
+    float Gamma, InverseGamma, FogDistanceOffset, FogOnUnlit;
     float4 RenderTargetSize; // xy=size, zw=1/size
     float4 AmbientColor; // xyz = color, w = contribution of up-normal
     float4 FogParameter; // xyz = color, w = fog scale
@@ -21,7 +21,8 @@ cbuffer GlobalsConstantBuffer : register(b0)
     float4 CurrentTime; // x: abs time, y: time modulo 2 pi
     int NumVisibleLights; // number of entries in LightListConstantBuffer
     int NumVisibleCoronas; // not used here
-    int g_padding1, g_padding2;
+    float SpecularAmount, SpecularExponent;
+    float4 ViewportOriginAndTextureInvSize; // xy=pixel origin, zw=inverse full texture size
 };
 
 cbuffer InstanceConstantBuffer : register(b1)
@@ -59,13 +60,13 @@ cbuffer MaterialConstantBuffer : register(b4)
 {
     float Transparency; // for transparent objects the alpha modulo (0..1)
     float ApplyLighting; // 0 or 1, whether lighting should be applied
-    float mat_padding1, mat_padding2;
+    float DepthOffset, AlphaCutoff;
 };
 
 struct PackedLightSourceParams
 {
     float4 PositionAndRadius;
-    float4 ColorAndCoronaSize;
+    float4 ColorAndSpecular; // RGB intensity; W: light specular amount or corona world-depth bias.
 };
 
 cbuffer LightListConstantBuffer : register(b5)
@@ -91,6 +92,7 @@ struct VertexShaderInput
     uint4 positionIndexAndMode : TEXCOORD0;
     float2 uv0 : TEXCOORD1;
     float2 stretchParams : TEXCOORD2;
+    float sortingDepthOffset : TEXCOORD3;
     uint instId  : SV_InstanceID;
 };
 
@@ -105,11 +107,13 @@ struct PixelShaderInput
 
 #ifdef ENABLE_ADVANCED_RENDERING
     float3 normal : TEXCOORD3;
+    nointerpolation uint cameraId : TEXCOORD4;
 #endif
 
     // The render target array index is set here in the vertex shader.
 #ifdef IS_VERTEX_SHADER
     uint viewId  : SV_RenderTargetArrayIndex;
+    float nearClipDistance : SV_ClipDistance0;
 #endif
 };
 
@@ -132,6 +136,7 @@ struct PixelShaderInput_Mirror
     // The render target array index is set here in the vertex shader.
 #ifdef IS_VERTEX_SHADER
     uint viewId  : SV_RenderTargetArrayIndex;
+    float nearClipDistance : SV_ClipDistance0;
 #endif
 };
 
@@ -170,6 +175,9 @@ struct PixelShaderInput_Flames
 #if defined (IS_VERTEX_SHADER) || defined (IS_GEOMETRY_SHADER)
     uint viewId  : SV_RenderTargetArrayIndex;
 #endif
+#ifdef IS_VERTEX_SHADER
+    float nearClipDistance : SV_ClipDistance0;
+#endif
 };
 
 
@@ -181,7 +189,7 @@ struct PixelShaderInput_Flames
 
 float GetFogWeight(float fogCoord)
 {
-    return saturate(exp(FogParameter.w * fogCoord));
+    return saturate(exp(FogParameter.w * (fogCoord - FogDistanceOffset)));
 }
 
 float3 ApplyFog(float3 currentColor, float fogCoord)
@@ -201,6 +209,15 @@ float3 ApplyFog(float3 currentColor, float fogCoord)
 #define STRETCHMODE_Sprite 1
 #define STRETCHMODE_StretchedLine 2
 #define STRETCHMODE_Flame 3
+
+uint FlameHash(uint value)
+{
+    value ^= value >> 16;
+    value *= 0x7feb352d;
+    value ^= value >> 15;
+    value *= 0x846ca68b;
+    return value ^ (value >> 16);
+}
 #define STRETCHMODE_CameraBillboard 4
 
 
@@ -223,6 +240,8 @@ PixelShaderInput vs_main(VertexShaderInput In)
     int posIndex = In.positionIndexAndMode[0];
     int otherPosIndex = In.positionIndexAndMode[1];
     int stretchMode = In.positionIndexAndMode[2];
+    uint atlasFrame = 0;
+    float2 textureUV = In.uv0;
 
     // model position 1 and 2 (pos 2 is for stretched lines)
     float3 inPosition = positionBuffer[posIndex + VertexOfs].xyz;
@@ -313,13 +332,17 @@ PixelShaderInput vs_main(VertexShaderInput In)
     else //if (stretchMode == STRETCHMODE_Flame)
     {
         float fireIntensity = Transparency;
-        float factor = 50.f + (float)posIndex * 4;
-        float randomTime = (float)(posIndex * 11 + VertexOfs) + fireIntensity * fireIntensity * factor;
+        uint seed = FlameHash((uint)(posIndex + VertexOfs));
+        uint step = (uint)floor(CurrentTime.x * 18.f + (seed & 255u) / 256.f);
+        uint variant = (step + (seed >> 8)) & 3u;
+        atlasFrame = variant & 1u;
+        if ((variant & 2u) != 0) { textureUV.x = 1.f - textureUV.x; }
 
         float2 cornerSelect = float2(In.stretchParams.x, In.uv0.y); // uv.y is never flipped, for u we need the incomming stretch param
         float spriteScale = In.stretchParams.y * UniformScale;
-        spriteScale *= (1 + 0.5*sin(randomTime)) * fireIntensity; // flickering scale
-        float2 spriteCorner = lerp(TextureAtlas[0].spriteCorners.xy, TextureAtlas[0].spriteCorners.zw, cornerSelect);
+        float randomSize = (FlameHash(seed ^ step) & 0xffffu) / 65535.f;
+        spriteScale *= (0.5f + randomSize) * fireIntensity;
+        float2 spriteCorner = lerp(TextureAtlas[atlasFrame].spriteCorners.xy, TextureAtlas[atlasFrame].spriteCorners.zw, cornerSelect);
         float2 spriteOfs = spriteCorner * spriteScale;
         float3 up = mul(float4(0, -1, 0, 0), WorldViewMat).xyz;
         float3 right = normalize(cross(viewPos.xyz, up));
@@ -332,7 +355,19 @@ PixelShaderInput vs_main(VertexShaderInput In)
 
 #ifdef ENABLE_ADVANCED_RENDERING
     Out.normal = wsNormal;
+    Out.cameraId = idx;
 #endif 
+
+    // Clip against geometric near depth, not the biased/clamped depth-buffer value.
+    Out.nearClipDistance = Out.position.z;
+    float depthOffset = DepthOffset + In.sortingDepthOffset;
+    if (depthOffset != 0)
+    {
+        // Change only depth, preserving screen placement, fog and lighting coordinates.
+        float4 depthPosition = mul(float4(viewPos.xy, viewPos.z + depthOffset, viewPos.w), ProjMat);
+        float depth = depthPosition.w > 0 ? saturate(depthPosition.z / depthPosition.w) : 0;
+        Out.position.z = depth * Out.position.w;
+    }
 
     Out.color.rgb = In.color.rgb * ObjectTint.rgb;
     Out.color.a = ObjectTint.a * Transparency;
@@ -345,7 +380,7 @@ PixelShaderInput vs_main(VertexShaderInput In)
         Out.color = float4(0, 5, 0, 1);
     }
 #endif
-    Out.uv0 = In.uv0 * TextureAtlas[0].textureAtlasData.xy + TextureAtlas[0].textureAtlasData.zw;
+    Out.uv0 = textureUV * TextureAtlas[atlasFrame].textureAtlasData.xy + TextureAtlas[atlasFrame].textureAtlasData.zw;
     // Set the render target array index.
     Out.viewId = idx;
     Out.worldPosition.xyz = worldSpacePos.xyz;
@@ -363,6 +398,7 @@ PixelShaderInput_Mirror vs_main_receiver(VertexShaderInput In)
     PixelShaderInput Out1 = vs_main(In);
 
     Out.position = Out1.position;
+    Out.nearClipDistance = Out1.nearClipDistance;
     Out.color = Out1.color;
     // In this case we want the vertex alpha in here:
     Out.color.a *= In.color.a;
@@ -397,7 +433,7 @@ GeometryShaderInput_Corona vs_main_corona(VertexShaderInput In)
     int lightIndex = In.positionIndexAndMode[0];
 
     float4 lightPos = Lights[lightIndex].PositionAndRadius;
-    float4 lightColor = Lights[lightIndex].ColorAndCoronaSize;
+    float4 lightColor = Lights[lightIndex].ColorAndSpecular;
     float4 worldPos = float4(lightPos.xyz, 1);
     float4 viewPos = mul(worldPos, WorldViewMat);
     float3 viewDir = normalize(viewPos.xyz) * 0.1;
@@ -407,6 +443,15 @@ GeometryShaderInput_Corona vs_main_corona(VertexShaderInput In)
     float3 screenPos = projPos.xyz / projPos.w;
     screenPos.x = screenPos.x * 0.5 + 0.5;
     screenPos.y = screenPos.y * -0.5 + 0.5;
+
+    float coronaDepth = screenPos.z;
+    if (lightColor.w > 0.f)
+    {
+        float4 depthTestPos = viewPos;
+        depthTestPos.z = min(depthTestPos.z + lightColor.w, -0.001f);
+        depthTestPos = mul(depthTestPos, ProjMatLeftRight[idx]);
+        coronaDepth = depthTestPos.z / depthTestPos.w;
+    }
 
     float accum = 0.f;
     const int pixelRad = 5;
@@ -418,8 +463,10 @@ GeometryShaderInput_Corona vs_main_corona(VertexShaderInput In)
         for (int x = -pixelRad; x <= pixelRad; x++)
         {
             float uOfs = x * RenderTargetSize.z; // 1/width
-            float4 texCol = baseTexture.SampleLevel(defaultSampler, screenPos.xy + float2(uOfs,vOfs), 0);
-            float depthDiff = (texCol.r > screenPos.z) ? fraction : 0.f;
+            float2 depthUV = ((screenPos.xy + float2(uOfs,vOfs)) * RenderTargetSize.xy +
+                ViewportOriginAndTextureInvSize.xy) * ViewportOriginAndTextureInvSize.zw;
+            float4 texCol = baseTexture.SampleLevel(defaultSampler, depthUV, 0);
+            float depthDiff = (texCol.r > coronaDepth) ? fraction : 0.f;
             accum += depthDiff;
         }
     }
@@ -439,6 +486,7 @@ PixelShaderInput_Flames vs_main_flames(VertexShaderInput In)
     PixelShaderInput temp = vs_main(In);
     PixelShaderInput_Flames Out;
     Out.position = temp.position;
+    Out.nearClipDistance = temp.nearClipDistance;
     Out.uv0.xy = temp.uv0.xy;
     Out.intensity = saturate(Transparency+0.5);
     Out.viewId = temp.viewId;
@@ -458,19 +506,36 @@ PixelShaderInput_Flames vs_main_flames(VertexShaderInput In)
 #ifdef IS_PIXEL_SHADER
 
 #ifdef ENABLE_ADVANCED_RENDERING
-float3 DynamicLightingColor(float3 worldPos, float3 worldNormal, float3 lightmapColor)
+float3 DynamicLightingColor(float3 worldPos, float3 worldNormal, float3 lightmapColor,
+    float reflectivity, uint cameraId, out float3 specularColor)
 {
     float ambient = 1.f - worldNormal.y * AmbientColor.w;
     float3 lightAccum = AmbientColor.xyz * ambient * lightmapColor;
+    specularColor = 0;
+    float3 viewDirection = 0;
+    if (SpecularAmount > 0)
+    {
+        float3 cameraPos = mul(float4(0,0,0,1), ViewWorldMatLeftRight[cameraId]).xyz;
+        // Native normals point inward; light and view directions both point toward the surface.
+        float3 viewDelta = worldPos - cameraPos;
+        viewDirection = dot(viewDelta, viewDelta) > 1e-12 ? normalize(viewDelta) : 0;
+    }
     for (int i = 0; i < NumVisibleLights; i++)
     {
         float3 dist = worldPos - Lights[i].PositionAndRadius.xyz;
         float distance = length(dist);
-        float3 L = dist / distance;
+        float3 L = distance > 1e-6 ? normalize(dist) : 0;
         float nDotL = saturate(dot(L, worldNormal));
-        float atten = saturate(1.0 - distance / Lights[i].PositionAndRadius.w) * nDotL;
+        float atten = saturate(1.0 - distance / Lights[i].PositionAndRadius.w);
 
-        lightAccum += Lights[i].ColorAndCoronaSize.xyz * atten;
+        lightAccum += Lights[i].ColorAndSpecular.xyz * (atten * nDotL);
+        if (SpecularAmount > 0 && nDotL > 0 && Lights[i].ColorAndSpecular.w > 0)
+        {
+            float3 halfDirection = L + viewDirection;
+            halfDirection = dot(halfDirection, halfDirection) > 1e-12 ? normalize(halfDirection) : 0;
+            float highlight = pow(saturate(dot(worldNormal, halfDirection)), SpecularExponent);
+            specularColor += Lights[i].ColorAndSpecular.xyz * (atten * highlight * SpecularAmount * Lights[i].ColorAndSpecular.w * reflectivity);
+        }
     }
     return lightAccum;
 }
@@ -481,12 +546,9 @@ float3 DynamicLightingColor(float3 worldPos, float3 worldNormal, float3 lightmap
 float4 ps_main(PixelShaderInput input) : SV_TARGET
 {
     float4 texCol = baseTexture.Sample(defaultSampler, input.uv0.xy);
-    clip(texCol.a - 0.5);
+    clip(texCol.a - AlphaCutoff);
 
     float4 finalColor = input.color * texCol + input.emissiveColor;
-
-    // for transparent objects, apply extra smooth alpha:
-    finalColor.a *= saturate(dot(finalColor.rgb, float3(0.2126 * 3, 0.7152 * 3, 0.0722 * 3)));
 
 #ifdef USE_FOG
     if (ApplyLighting > 0.0f)
@@ -495,9 +557,17 @@ float4 ps_main(PixelShaderInput input) : SV_TARGET
         float2 lmCoord = input.worldPosition.xz * LightmapScaleOfs.xy + LightmapScaleOfs.zw;
         float3 lightmapColor = lightmap.Sample(defaultSampler, lmCoord).xyz;
 
-        finalColor.xyz = finalColor.xyz * DynamicLightingColor(input.worldPosition.xyz, input.normal, lightmapColor);
+        float3 normal = normalize(input.normal);
+        float3 specularColor;
+        float reflectivity = dot(texCol.rgb, texCol.rgb);
+        float3 lightingColor = DynamicLightingColor(input.worldPosition.xyz, normal, lightmapColor,
+            reflectivity, input.cameraId, specularColor);
+        finalColor.xyz = finalColor.xyz * lightingColor + specularColor;
         //finalColor.xyz = DynamicLightingColor(input.worldPosition.xyz, input.normal, float3(0,0,0)) * 4;
 #endif
+    }
+    if (ApplyLighting > 0.0f || FogOnUnlit > 0.0f)
+    {
         finalColor.xyz = ApplyFog(finalColor.xyz, input.worldPosition.w);
     }
 #endif
@@ -521,7 +591,8 @@ float4 ps_main_receiver(PixelShaderInput_Mirror input) : SV_TARGET
     nrmlMap.xy *= 0.030f; // pertubation amount
     nrmlMap.xy /= input.position.w; // perspective
 
-    float2 rtUV = input.position.xy * ScreenToRTUV.xy + TextureAtlas[0].textureAtlasData.zw + nrmlMap.xy;
+    float2 rtUV = (input.position.xy - ViewportOriginAndTextureInvSize.xy) *
+        ScreenToRTUV.xy + TextureAtlas[0].textureAtlasData.zw + nrmlMap.xy;
  //   float depthTex = tex3.Sample(samplerRT, rtUV).x;
 
     rtUV.x = rtUV.x * ScreenToRTUV.z + ScreenToRTUV.w; // mirror the u coordinate for mirrors, not refraction

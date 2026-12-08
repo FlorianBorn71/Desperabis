@@ -6,7 +6,6 @@
 #include <Renderer/DrawCall.h>
 #include <Renderer/IGraphicsRuntimeObject.h>
 
-
 class RenderContext
 {
 public:
@@ -66,6 +65,7 @@ public:
     virtual void CreateTexture(Texture& tex, TextureLoadingContext& data) = 0;
     virtual void CloneTextureRuntime(Texture& tex, Texture& sourcetex) = 0;
     virtual std::shared_ptr<IGraphicsRuntimeObject> CreateModelBuffers(ModelConversionContext& data) = 0;
+    virtual std::shared_ptr<IGraphicsRuntimeObject> CreateTextMeshBuffers(const TextMesh& textMesh);
     virtual void ConfigureVisibility(IVisibilityContext& visContext) = 0;
 
 protected:
@@ -74,10 +74,10 @@ protected:
     static inline void RenderSky(CONTEXT_TYPE& context, const VisibilityResult::VisibleInstances& instances);
  
     template <typename CONTEXT_TYPE>
-    static inline void RenderOpaqueGeometry(CONTEXT_TYPE& context, const VisibilityResult::VisibleInstances& instances);
+    static inline void RenderOpaqueGeometry(CONTEXT_TYPE& context, const VisibilityResult::VisibleInstances& instances, RenderOrder order = RenderOrder::Normal);
     
     template <typename CONTEXT_TYPE>
-    static inline void RenderTransparentGeometry(CONTEXT_TYPE& context, const VisibilityResult::VisibleInstances& instances);
+    static inline void RenderTransparentGeometry(CONTEXT_TYPE& context, const VisibilityResult::VisibleInstances& instances, RenderOrder order = RenderOrder::Normal);
 
 #ifdef ENABLE_ADVANCED_RENDERING
     template <typename CONTEXT_TYPE>
@@ -105,7 +105,7 @@ protected:
         Matrix4Storage viewWorldMat[2]; // view -> world
         Matrix4Storage projectionMat[2];
         Matrix4Storage worldViewProjMat[2];
-        float gamma, inverseGamma, fPadding1, fPadding2;
+        float gamma, inverseGamma, fogDistanceOffset, fogOnUnlit;
         Float4Storage renderTargetSize; // xy=size, zw=1/size
         Float4Storage ambientColor; // rgb, normalmap contribution
         Float4Storage fogParameter; // rgb, falloff
@@ -113,7 +113,8 @@ protected:
         Float4Storage CurrentTime;
         int NumVisibleLights;
         int NumVisibleCoronas;
-        int padding1, padding2;
+        float specularAmount, specularExponent;
+        Float4Storage viewportOriginAndTextureInvSize;
     };
 
     struct InstanceData
@@ -133,7 +134,7 @@ protected:
     {
         float m_transparency; // alpha modulo for transparent objects
         float m_applyLighting; // apply lighting and fog
-        float padding1 = 0, padding2 = 0;
+        float m_depthOffset = 0, m_alphaCutoff = 0.5f;
     };
 
     ProfilingStats m_ownStats;

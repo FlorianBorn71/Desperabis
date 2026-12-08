@@ -1,23 +1,6 @@
 #pragma once
 #include <DesperabisCommon.h>
 
-enum class DirectionFlags : uint8_t
-{
-	None = 0,
-	Up = 1 << 0,
-	Down = 1 << 1,
-	Left = 1 << 2,
-	Right = 1 << 3,
-
-	NotUp = (uint8_t)~Up,
-	NotDown = (uint8_t)~Down,
-	NotLeft = (uint8_t)~Left,
-	NotRight = (uint8_t)~Right,
-
-	All = Up | Down | Left | Right
-};
-DECLARE_ENUM_FLAGS(DirectionFlags);
-
 enum class VisitedFlags : uint8_t
 {
 	None = 0,
@@ -42,7 +25,6 @@ public:
 	std::wstring ToString() const;
 protected:
     void Clear(VisitedFlags val = VisitedFlags::None);
-    void IterateRecursive(int x, int z, DirectionFlags directionMask);
     const GridCellArray* m_srcGrid = nullptr;
     int m_sizeX = 0;
     int m_sizeZ = 0;

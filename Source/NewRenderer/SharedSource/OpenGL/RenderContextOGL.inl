@@ -1,7 +1,7 @@
 #pragma once
 
 template<GeometryPassType PASSTYPE>
-void RenderContextOGL::RenderInstance(const RenderableInstance* instance, TransparencyMode transparencyFilter)
+void RenderContextOGL::RenderInstance(const RenderableInstance* instance, TransparencyMode transparencyFilter, int drawCallIndex)
 {
     const Renderable* renderable = instance->m_renderable;
     NativeModelMeshObjectOGL* nativeMesh = renderable->GetNativeRuntimeObj<NativeModelMeshObjectOGL>();
@@ -60,11 +60,16 @@ void RenderContextOGL::RenderInstance(const RenderableInstance* instance, Transp
     // Draw the objects.
     for (int i = 0; i < renderable->m_drawCalls.size(); i++)
     {
+        if (drawCallIndex >= 0 && i != drawCallIndex) { continue; }
         const DrawCall& dc(renderable->m_drawCalls[i]);
         const DrawCallMaterial& material = (i < instance->m_materialOverride.size()) ? instance->m_materialOverride[i] : dc.m_material;
-        if (material.m_transparencyType != transparencyFilter)
+        if (material.m_transparencyType != transparencyFilter || material.m_primitiveCountOverride == 0)
         {
             continue;
+        }
+        if (material.m_distortedSphere)
+        {
+            throw std::runtime_error("The OpenGL renderer does not support distorted-sphere materials.");
         }
 
         if (PASSTYPE != GeometryPassType::MirrorReceiver)
@@ -94,6 +99,7 @@ void RenderContextOGL::RenderInstance(const RenderableInstance* instance, Transp
             m_rendererOGL.m_instanceMaterial.Update(instMaterial);
         }
 
-        SubmitDrawcall(dc.m_firstIndex, dc.m_primitiveCount);
+        SubmitDrawcall(dc.m_firstIndex, material.m_primitiveCountOverride < 0 ? dc.m_primitiveCount :
+            (std::min)(dc.m_primitiveCount, material.m_primitiveCountOverride));
     }
 }

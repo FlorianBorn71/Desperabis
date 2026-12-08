@@ -25,7 +25,8 @@ void Texture::Read(AssetStream& stream)
 
 void Texture::Read(AssetStream& stream, TextureLoadingContext& context)
 {
-    const Palette& palette = AssetManager::Instance().GetDefaultPalette();
+    const Palette& palette = stream.GetPalette() != nullptr
+        ? *stream.GetPalette() : AssetManager::Instance().GetDefaultPalette();
     m_width = stream.Read<uint16_t>();
     m_height = stream.Read<uint16_t>();
     m_width++;
@@ -36,9 +37,9 @@ void Texture::Read(AssetStream& stream, TextureLoadingContext& context)
     for (int i = 0; i < count; i++)
     {
         byte idx = stream.Read<byte>();
-        m_hasAlpha |= idx == 0;
         Color4& dest = context.m_rgbaData[i];
         dest = palette.GetEntry(idx);
+        m_hasAlpha |= dest.a < 255;
     }
 
     SetDefaultParams();
@@ -143,6 +144,11 @@ void Texture::CreateAsAtlas(Texture* firstTexture, TextureLoadingContext* firstC
 
 void Texture::CreatePlainWhite()
 {
+    CreatePlainColor({255,255,255,255});
+}
+
+void Texture::CreatePlainColor(const Color4& color)
+{
     AssetManager::Instance().RegisterAsset(*this);
 
     m_width = m_height = 1; // pretend 1 pixel texture for the sprite corner generation:
@@ -150,12 +156,11 @@ void Texture::CreatePlainWhite()
 
     m_width = m_height = 4;
     TextureLoadingContext thisData;
-    thisData.m_rgbaData.resize(m_width * m_height);
-    Color4* dest = thisData.m_rgbaData.data();
-    for (int i = 0; i < (int)thisData.m_rgbaData.size(); i++)
-        dest[i] = { 255,255,255,255 };
+    thisData.m_rgbaData.assign(m_width * m_height, color);
+    m_hasAlpha = color.a < 255;
 
     Renderer::Instance().CreateTexture(*this, thisData);
+    m_runtimeHighres = m_runtime;
 }
 
 void Texture::CreatePointTexture()

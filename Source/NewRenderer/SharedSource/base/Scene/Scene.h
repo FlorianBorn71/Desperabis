@@ -34,19 +34,23 @@ public:
     void SetCollisionFieldTexture(std::shared_ptr<Texture> tex) { m_collisionFieldTex = tex; }
     std::shared_ptr<Texture> GetCollisionFieldTexture() const { return m_collisionFieldTex; }
 
-    void RegisterUpdateFunction(SceneUpdateFunction fn);
+	void RegisterUpdateFunction(SceneUpdateFunction fn);
 	void AddRenderableInstance(RenderableInstancePtr inst);
-    void RemoveRenderableInstance(RenderableInstancePtr inst);
-    void AddGameObject(std::shared_ptr<GameObject> gameObject);
+	void RemoveRenderableInstance(RenderableInstancePtr inst);
+	void AddTextMeshInstance(std::shared_ptr<TextMeshInstance> inst);
+	void RemoveTextMeshInstance(std::shared_ptr<TextMeshInstance> inst);
+	void AddGameObject(std::shared_ptr<GameObject> gameObject);
 	void RemoveGameObject(std::shared_ptr<GameObject> gameObject);
 	void AddLightSource(std::shared_ptr<LightSource> light);
     void RemoveLightSource(std::shared_ptr<LightSource> light);
     void AddAnimationPose(std::shared_ptr<AnimationPose> pose);
     void AddDebugGeometry(const std::vector<DebugLine>& lineBuffer);
 
-    void AddFireAnimation(std::shared_ptr<TextureAnim> torchAnim, int targetSlot, float speed);
-    void AddFireAnimationInstance(DrawCallMaterial& targetMaterial);
+    void AddFireAnimation(std::shared_ptr<TextureAnim> torchAnim, int targetSlot, float speed, bool additive = true);
+    void SetFireAnimationFrame(int targetSlot, int frame);
+    void AddFireAnimationInstance(RenderableInstance& instance, std::size_t materialIndex);
     void AssignFireAnimations(RenderableInstance& inst);
+    void ApplyFireAnimationFrames(RenderableInstance& instance) const;
     void HandleFireAnimations(double elapsedTime);
 
     inline double GetSceneTime() const 
@@ -58,7 +62,11 @@ public:
     {
         return m_renderInstances;
     }
-    const std::vector<std::shared_ptr<GameObject>>& GetGameObjects() const 
+    const std::vector<std::shared_ptr<TextMeshInstance>>& GetTextMeshInstances() const
+    {
+        return m_textMeshInstances;
+    }
+    const std::vector<std::shared_ptr<GameObject>>& GetGameObjects() const
     {
         return m_gameObjects;
     }
@@ -89,13 +97,17 @@ protected:
     {
         std::shared_ptr<TextureAnim> m_torchAnim;
         float m_speed = 0.f;
+        bool m_additive = true;
+        int m_frame = -1;
     };
 
     struct FireAnimationPhase
     {
         float m_phase;
         float m_speedMultiplier;
-        DrawCallMaterial* m_targetMaterial;
+        RenderableInstance* m_targetInstance;
+        std::size_t m_materialIndex;
+        int m_textureSlot;
     };
 
     std::unique_ptr<PhysicsWorld> m_physicsWorld;
@@ -111,6 +123,7 @@ protected:
     std::shared_ptr<Texture> m_collisionFieldTex;
 
     std::vector<RenderableInstancePtr> m_renderInstances;
+    std::vector<std::shared_ptr<TextMeshInstance>> m_textMeshInstances;
     std::vector<std::shared_ptr<AnimationPose>> m_animPoses;
     std::vector<std::shared_ptr<GameObject>> m_gameObjects;
     std::vector<std::shared_ptr<LightSource>> m_lightSources;
@@ -124,4 +137,3 @@ protected:
 
     bool m_sceneReady = false;
 };
-

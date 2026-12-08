@@ -3,7 +3,8 @@
 #include <DX11/RendererDX11.h>
 
 template<GeometryPassType PASSTYPE>
-void RenderContextDX11::RenderInstance(const RenderableInstance* instance, TransparencyMode transparencyFilter)
+void RenderContextDX11::RenderInstance(const RenderableInstance* instance, TransparencyMode transparencyFilter,
+    int drawCallIndex, bool applyMaterialEffects)
 {
     const Renderable* renderable = instance->GetRenderable();
     NativeModelMeshObjectDX11* nativeMesh = renderable->GetNativeRuntimeObj<NativeModelMeshObjectDX11>();
@@ -62,26 +63,33 @@ void RenderContextDX11::RenderInstance(const RenderableInstance* instance, Trans
 		m_d3dContext->IASetIndexBuffer(nativeFlameMesh->m_indexBuffer.Get(), DXGI_FORMAT_R16_UINT, 0);
 
         // texture
-        const int frameCount = AssetManager::Instance().GetNumFlameFrames();
-        for (int i = 0; i < frameCount; i++)
+        TextureAtlasCBData flameAtlas[2]{};
+        NativeTextureObjectDX11* nativeAtlas = nullptr;
+        for (int i = 0; i < 2; i++)
         {
 			Texture* tex = AssetManager::Instance().GetFlameTexture(i);
+            auto* nativeTex = tex->GetNativeRuntimeObj<NativeTextureObjectDX11>();
+            if (!nativeTex || !nativeTex->m_nativeTexView ||
+                (nativeAtlas && nativeTex->m_nativeTexView != nativeAtlas->m_nativeTexView))
+            {
+                GAME_ERROR_AND_RETURN(std::runtime_error("Burning flame frames require a shared texture atlas."));
+            }
+            tex->m_atlasData.Store(flameAtlas[i].m_atlasTransform);
+            tex->m_spriteData.Store(flameAtlas[i].m_spriteParams);
             if (i == 0)
             {
-                // TODO: need to track a n-times constant buffer into slot 3
-				NativeTextureObjectDX11* nativeTex = tex->GetNativeRuntimeObj<NativeTextureObjectDX11>();
-				if (nativeTex == nullptr) // only gets here for highres-only quality
-					continue;
-				// bind texture and constant buffer that holds the atlas data
-				m_d3dContext->PSSetShaderResources(0, 1, nativeTex->m_nativeTexView.GetAddressOf());
-				m_d3dContext->VSSetConstantBuffers1(3, 1, nativeTex->m_atlasDataBuffer.GetAddressOf(), nullptr, nullptr);
-				m_previousTexture = nativeTex;
+                nativeAtlas = nativeTex;
             }
         }
+        m_d3dContext->UpdateSubresource1(m_rendererDX11.m_constantBufferFlameAtlas.Get(), 0, nullptr, flameAtlas, 0, 0, 0);
+        m_d3dContext->PSSetShaderResources(0, 1, nativeAtlas->m_nativeTexView.GetAddressOf());
+        m_d3dContext->VSSetConstantBuffers1(3, 1, m_rendererDX11.m_constantBufferFlameAtlas.GetAddressOf(), nullptr, nullptr);
+        m_previousTexture = nullptr; // The next ordinary draw must restore its single-frame atlas buffer.
 
         // material:
 		instMaterial.m_applyLighting = 0.f;
 		instMaterial.m_transparency = instance->m_fireIntensity;
+		instMaterial.m_depthOffset = 0.f;
 		m_d3dContext->UpdateSubresource1(m_rendererDX11.m_constantBufferMaterial.Get(), 0, nullptr, &instMaterial, 0, 0, 0);
 
         int firstIdx = 0; // since we track vertexOfs above, don't add anything on top, but rather start at #0 >>  renderable->m_positionOfs * 6; // 6 indices per quad
@@ -104,13 +112,13 @@ void RenderContextDX11::RenderInstance(const RenderableInstance* instance, Trans
     // Draw the objects.
     for (int i = 0; i < renderable->m_drawCalls.size(); i++)
     {
+        if (drawCallIndex >= 0 && i != drawCallIndex) { continue; }
         const DrawCall& dc(renderable->m_drawCalls[i]);
         const DrawCallMaterial& material = (i < instance->m_materialOverride.size()) ? instance->m_materialOverride[i] : dc.m_material;
-        if (material.m_transparencyType != transparencyFilter)
+        if (material.m_transparencyType != transparencyFilter || material.m_primitiveCountOverride == 0)
         {
             continue;
         }
-
         if (PASSTYPE != GeometryPassType::MirrorReceiver)
         {
             Texture* tex = material.m_texture;
@@ -123,6 +131,17 @@ void RenderContextDX11::RenderInstance(const RenderableInstance* instance, Trans
             NativeTextureObjectDX11* nativeTex = tex->GetNativeRuntimeObj<NativeTextureObjectDX11>();
             if (nativeTex == nullptr) // only gets here for highres-only quality
                 continue;
+
+            if (applyMaterialEffects && material.m_distortedSphere)
+            {
+#ifdef ENABLE_ADVANCED_RENDERING
+                // The lens samples the main scene; do not sample that image inside mirror views.
+                if (m_renderTargetPass == RenderTargetPassType::MainView) { RenderDistortedSphere(*instance, i); }
+#else
+                throw std::runtime_error("Distorted-sphere materials require advanced DX11 rendering.");
+#endif
+                continue;
+            }
 
             if (nativeTex != m_previousTexture)
             {
@@ -138,11 +157,14 @@ void RenderContextDX11::RenderInstance(const RenderableInstance* instance, Trans
             instMaterial.m_applyLighting = material.m_applyLighting ? 1.f : 0.f;
             //instMaterial.m_applyLighting = 0.f; // REMOVE
             instMaterial.m_transparency = material.m_opacity;
+            instMaterial.m_depthOffset = material.m_depthOffset;
+            instMaterial.m_alphaCutoff = material.m_useAlphaTest ? 0.5f : 0.f;
             m_d3dContext->UpdateSubresource1(m_rendererDX11.m_constantBufferMaterial.Get(), 0, nullptr, &instMaterial, 0, 0, 0);
             assert(material.m_materialHash != 0 && material.m_materialHash != 0xffffffff);
             m_lastMaterialHash = material.m_materialHash;
         }
 
-        SubmitDrawcall(dc.m_firstIndex, dc.m_primitiveCount);
+        SubmitDrawcall(dc.m_firstIndex, material.m_primitiveCountOverride < 0 ? dc.m_primitiveCount :
+            (std::min)(dc.m_primitiveCount, material.m_primitiveCountOverride));
     }
 }

@@ -11,8 +11,9 @@
 #include <Asset/ModelGeometry.h>
 #include <Asset/ModelAnim.h>
 #include <Scene/Scene.h>
+#include <stdexcept>
 
-static const DepthWriteMode BlendModeToDepthMode[(int)TransparencyMode::TransparencyModeCount] =
+static const DepthWriteMode
 {
     DepthWriteMode::DepthTestBit | DepthWriteMode::DepthWriteBit, //Opaque = 0,
     DepthWriteMode::DepthTestBit, //AlphaBlended = 1,
@@ -45,10 +46,38 @@ void RenderContextOGL::EndRendering()
 	glDepthMask(GL_TRUE);
 }
 
+void RenderContextOGL::RenderTextMeshes(const std::vector<const TextMeshInstance*>& instances)
+{
+	if (!instances.empty())
+	{
+		throw std::runtime_error("The OpenGL renderer does not support text meshes.");
+	}
+}
+
+void RenderContextOGL::BeginScissorRect(const ScissorRect& rect)
+{
+    if (rect.left > rect.right || rect.top > rect.bottom)
+    {
+        throw std::invalid_argument("Scissor rectangle edges must be ordered.");
+    }
+    m_savedScissorEnabled = glIsEnabled(GL_SCISSOR_TEST) == GL_TRUE;
+    glGetIntegerv(GL_SCISSOR_BOX, m_savedScissorRect);
+    const auto* target = m_rendererOGL.GetRenderTarget<RenderTargetOGL>(m_renderTargetPass);
+    glScissor(rect.left, target->m_height - rect.bottom, rect.right - rect.left, rect.bottom - rect.top);
+    glEnable(GL_SCISSOR_TEST);
+    CHECK_GL_ERRORS;
+}
+
+void RenderContextOGL::EndScissorRect()
+{
+    glScissor(m_savedScissorRect[0], m_savedScissorRect[1], m_savedScissorRect[2], m_savedScissorRect[3]);
+    if (!m_savedScissorEnabled) { glDisable(GL_SCISSOR_TEST); }
+    CHECK_GL_ERRORS;
+}
 
 void RenderContextOGL::SetBlendState(TransparencyMode mode)
 {
-    // blend mode:
+	// blend mode:
 
     // depth write/read mode
     DepthWriteMode dsMode = BlendModeToDepthMode[(int)mode];
@@ -68,6 +97,11 @@ void RenderContextOGL::SetBlendState(TransparencyMode mode)
 
 void RenderContextOGL::SetGeometryPassType(GeometryPassType pass)
 {
+    if (m_waterCullDisabled && pass != GeometryPassType::MirrorReceiver)
+    {
+        if (m_savedWaterCullEnabled) { glEnable(GL_CULL_FACE); }
+        m_waterCullDisabled = false;
+    }
     // vertex and pixel shader
     if (pass != GeometryPassType::MirrorReceiver)
     {
@@ -191,6 +225,11 @@ void RenderContextOGL::BeginWaterRendering()
 
 void RenderContextOGL::EndWaterRendering()
 {
+    if (m_waterCullDisabled)
+    {
+        if (m_savedWaterCullEnabled) { glEnable(GL_CULL_FACE); }
+        m_waterCullDisabled = false;
+    }
     // unbind mirror rt
 }
 
@@ -205,6 +244,12 @@ void RenderContextOGL::PrepareRefraction(bool firstTimeRefraction)
 
 void RenderContextOGL::PrepareWaterRendering(const VisibilityResult::VisibleWaterLevel& water)
 {
+    if (!m_waterCullDisabled)
+    {
+        m_savedWaterCullEnabled = glIsEnabled(GL_CULL_FACE) == GL_TRUE;
+        glDisable(GL_CULL_FACE);
+        m_waterCullDisabled = true;
+    }
     RendererOGL::WaterShaderConstants& waterData(m_rendererOGL.m_waterConstants);
 
     // bind the correct texture
@@ -251,4 +296,3 @@ void RenderContextOGL::RenderPostEffects()
     }
 }
 #endif // ENABLE_ADVANCED_RENDERING
-

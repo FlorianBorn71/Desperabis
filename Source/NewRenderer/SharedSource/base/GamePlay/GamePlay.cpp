@@ -3,7 +3,9 @@
 #include <Asset/AssetManager.h>
 #include <Asset/Level.h>
 #include <GamePlay/SimpleBehavior.h>
+#include <Renderer/DrawCall.h>
 #include <algorithm>
+#include <stdexcept>
 
 extern float SkyVerticalScale;
 extern float SkyVerticalOffset;
@@ -16,7 +18,9 @@ namespace GamePlay
     {
         auto TintColorForBrightness = [](DisplayType d) -> Color4
         {
-			byte lum = (byte)((int)d - (int)DisplayType::VectorBrightness0) * 255 / ((int)DisplayType::VectorBrightness7 - (int)DisplayType::VectorBrightness0);
+            // Native shade maps 0..6 are approximated by seven of eight opaque RGB shades.
+            const int shade = static_cast<int>(d) - static_cast<int>(DisplayType::VectorBrightness0);
+            const byte lum = static_cast<byte>((8 - shade) * 255 / 8);
             return { lum, lum, lum, 255 };
         };
 
@@ -26,18 +30,34 @@ namespace GamePlay
         case DisplayType::VectorUnlit:
         case DisplayType::VectorTorchlight:
         case DisplayType::VectorUnderWater:
+        case DisplayType::Type27:
             fireIntensity = 0.f;
             tintColor = { 255, 255,255, 255 };
             return true;
         }
 
-        if (display >= DisplayType::VectorBrightness0 && display <= DisplayType::VectorBrightness7)
+        if (display >= DisplayType::VectorWaterTint && display <= DisplayType::VectorRedLavaTint)
+        {
+            const auto material = static_cast<WaterReflectionType>(
+                static_cast<int>(display) - static_cast<int>(DisplayType::VectorWaterTint));
+            DrawCallMaterial::GetWaterTintColor(material, tintColor);
+            tintColor.a = 255;
+            fireIntensity = 0.f;
+            return true;
+        }
+        if (display >= DisplayType::VectorBrightness0 && display <= DisplayType::VectorBrightness6)
         {
             tintColor = TintColorForBrightness(display);
 			fireIntensity = 0.f;
 			return true;
         }
-        if (display >= DisplayType::Type30 && display <= DisplayType::Type37)
+        if (display == DisplayType::Type26)
+        {
+            fireIntensity = 0.f;
+            tintColor = { 218, 218, 218, 255 };
+            return true;
+        }
+        if (display == DisplayType::Type37)
         {
 			fireIntensity = 0.f;
 			tintColor = { 255, 255,255, 255 };
@@ -46,7 +66,8 @@ namespace GamePlay
 		if (display >= DisplayType::FirstVectorBurning && display <= DisplayType::LastVectorBurning)
 		{
 			fireIntensity = ((float)display - (float)DisplayType::FirstVectorBurning) / ((float)DisplayType::LastVectorBurning - (float)DisplayType::FirstVectorBurning);
-			tintColor = TintColorForBrightness(DisplayType::VectorBrightness2); // color during burning(?)
+            // Preserve the existing fire-overlay base tint independently of the renamed shade family.
+            tintColor = { 72, 72, 72, 255 };
 			return true;
 		}
 
@@ -64,6 +85,8 @@ namespace GamePlay
         case DisplayType::SpriteTorchlightTransparent:
         case DisplayType::DepthSprite:
         case DisplayType::SpriteScissorRect:
+        // Native rain and splashes use mode 13; its exact DOS shading is still unrecovered.
+        case static_cast<DisplayType>(13):
             return true;
         }
 
@@ -106,6 +129,14 @@ namespace GamePlay
         DT_ENUM2STRING(SpritePulsate);
         DT_ENUM2STRING(SpriteTorchlightTransparent);
         DT_ENUM2STRING(DepthSprite);
+        DT_ENUM2STRING(VectorWaterTint);
+        DT_ENUM2STRING(VectorLavaTint);
+        DT_ENUM2STRING(VectorOilTint);
+        DT_ENUM2STRING(VectorFullbright);
+        DT_ENUM2STRING(VectorBlueTint);
+        DT_ENUM2STRING(VectorRedLavaTint);
+        DT_ENUM2STRING(Type26);
+        DT_ENUM2STRING(Type27);
         DT_ENUM2STRING(VectorBrightness0);
         DT_ENUM2STRING(VectorBrightness1);
         DT_ENUM2STRING(VectorBrightness2);
@@ -113,14 +144,6 @@ namespace GamePlay
         DT_ENUM2STRING(VectorBrightness4);
         DT_ENUM2STRING(VectorBrightness5);
         DT_ENUM2STRING(VectorBrightness6);
-        DT_ENUM2STRING(VectorBrightness7);
-        DT_ENUM2STRING(Type30);
-        DT_ENUM2STRING(Type31);
-        DT_ENUM2STRING(Type32);
-        DT_ENUM2STRING(Type33);
-        DT_ENUM2STRING(Type34);
-        DT_ENUM2STRING(Type35);
-        DT_ENUM2STRING(Type36);
         DT_ENUM2STRING(Type37);
         DT_ENUM2STRING(VectorUnderWater);
         DT_ENUM2STRING(Hidden);
@@ -144,12 +167,17 @@ namespace GamePlay
     const char* BehaviorTypeToString(BehaviorType t)
     {
         BT_ENUM2STRING(None);
+        BT_ENUM2STRING(BouncingObject);
+        BT_ENUM2STRING(FireballProjectile);
+        BT_ENUM2STRING(FadingParticle);
+        BT_ENUM2STRING(FireParticle);
         BT_ENUM2STRING(Pillar);
         BT_ENUM2STRING(LightSource);
         BT_ENUM2STRING(PulsatingLight);
         BT_ENUM2STRING(WaterDrop);
         BT_ENUM2STRING(FogParticle);
         BT_ENUM2STRING(TrackFireAnimation);
+        BT_ENUM2STRING(FireballImpact);
         BT_ENUM2STRING(Door);
         BT_ENUM2STRING(Switch1);
         BT_ENUM2STRING(SwitchGrouped);
@@ -157,9 +185,10 @@ namespace GamePlay
         BT_ENUM2STRING(Cockroach);
         BT_ENUM2STRING(IdleAnimation);
         BT_ENUM2STRING(Mummie);
-        BT_ENUM2STRING(Behavior_108);
-        BT_ENUM2STRING(LeafParticle1);
-        BT_ENUM2STRING(LeafParticle2);
+        BT_ENUM2STRING(WindController);
+        BT_ENUM2STRING(AirborneLeaf);
+        BT_ENUM2STRING(GroundLeaf);
+        BT_ENUM2STRING(RainDrop);
         BT_ENUM2STRING(Behavior_201);
         BT_ENUM2STRING(BearTrapAmmo);
         BT_ENUM2STRING(Moon);
@@ -173,6 +202,7 @@ namespace GamePlay
         BT_ENUM2STRING(Harvestman);
         BT_ENUM2STRING(ShootArrows);
         BT_ENUM2STRING(Dragon);
+        BT_ENUM2STRING(DragonDying);
         BT_ENUM2STRING(DragonHead);
         BT_ENUM2STRING(FlyingArrow);
         BT_ENUM2STRING(SpearOnGroundTrap);
@@ -193,7 +223,7 @@ namespace GamePlay
         BT_ENUM2STRING(RechargeElectricity);
         BT_ENUM2STRING(Dog);
         BT_ENUM2STRING(DogLeash);
-        BT_ENUM2STRING(Behavior_158);
+        BT_ENUM2STRING(PeriodicGlobalSound);
         BT_ENUM2STRING(DiggableGround);
         BT_ENUM2STRING(TriggerObject);
         BT_ENUM2STRING(Ghost);
@@ -219,8 +249,9 @@ namespace GamePlay
         BT_ENUM2STRING(ActivatableLadder);
         BT_ENUM2STRING(Switch3);
         BT_ENUM2STRING(FireFly);
-        BT_ENUM2STRING(OpeningCrevice);
-        BT_ENUM2STRING(OpeningCreviceWithExit);
+        BT_ENUM2STRING(CreviceFallTrigger);
+        BT_ENUM2STRING(CreviceOpening);
+        BT_ENUM2STRING(CreviceSegment);
         BT_ENUM2STRING(FloodingWater);
         BT_ENUM2STRING(BreakableStoneWallFloodingWater);
         BT_ENUM2STRING(EndBossBody);
@@ -228,11 +259,13 @@ namespace GamePlay
         BT_ENUM2STRING(EndBossFeeler);
         BT_ENUM2STRING(EndBossLeg);
         BT_ENUM2STRING(BreakableGround);
+        BT_ENUM2STRING(FallingGroundFragment);
+        BT_ENUM2STRING(BossPitTrap);
         BT_ENUM2STRING(MummieGuard);
         BT_ENUM2STRING(GrasingCow);
         BT_ENUM2STRING(AttackingBull);
         BT_ENUM2STRING(PaterNosterLift);
-        BT_ENUM2STRING(Switch4);
+        BT_ENUM2STRING(RotatingSwitch);
         BT_ENUM2STRING(SqueezingMachine);
         BT_ENUM2STRING(ExplodingMachine);
         BT_ENUM2STRING(LargeFish);
@@ -241,10 +274,11 @@ namespace GamePlay
         BT_ENUM2STRING(DecoFish);
         BT_ENUM2STRING(Submarine);
         BT_ENUM2STRING(UnderwaterPlants);
+        BT_ENUM2STRING(UnderwaterTextureNoise);
         BT_ENUM2STRING(MetalPole);
         BT_ENUM2STRING(CrackingSubmarineWindow);
         BT_ENUM2STRING(PortableCoffin);
-        BT_ENUM2STRING(Behavior_178);
+        BT_ENUM2STRING(DistanceSkyToggle);
         BT_ENUM2STRING(CeilingBladesComingDown);
         BT_ENUM2STRING(BladesFromSide);
         BT_ENUM2STRING(KnightsCrossbow);
@@ -258,7 +292,7 @@ namespace GamePlay
         BT_ENUM2STRING(GrandfatherClockHand);
         BT_ENUM2STRING(GrandfatherClockPendulum);
         BT_ENUM2STRING(PuzzleSpool);
-        BT_ENUM2STRING(Behavior_148);
+        BT_ENUM2STRING(PuzzleTileTrigger);
         BT_ENUM2STRING(DestroyableRoof);
         BT_ENUM2STRING(Teleporter);
         BT_ENUM2STRING(ItemHiddenInBox);
@@ -266,12 +300,13 @@ namespace GamePlay
         BT_ENUM2STRING(CurtainOpens);
         BT_ENUM2STRING(SkullInCutScene);
         BT_ENUM2STRING(CrystalBallTableInCutScene);
-        BT_ENUM2STRING(Behavior_102);
-        BT_ENUM2STRING(Behavior_170);
-        BT_ENUM2STRING(Behavior_111);
-        BT_ENUM2STRING(Behavior_161);
+        BT_ENUM2STRING(LightningGenerator);
+        BT_ENUM2STRING(ObjectPoseSequence);
+        BT_ENUM2STRING(EndingSequenceTrigger);
+        BT_ENUM2STRING(RandomAttachmentYaw);
         BT_ENUM2STRING(Meteor);
-        BT_ENUM2STRING(Behavior_255);
+        BT_ENUM2STRING(MeteorImpact);
+        BT_ENUM2STRING(IntroCredits);
         BT_ENUM2STRING(FlipTRexHead);
         BT_ENUM2STRING(NeonLights);
         BT_ENUM2STRING(SpawnInCrater);
@@ -283,13 +318,13 @@ namespace GamePlay
         BT_ENUM2STRING(FlushingFishes);
         BT_ENUM2STRING(SomethingWithTheFishes);
         BT_ENUM2STRING(RotateKnightsInClock);
-        BT_ENUM2STRING(RoofDoorHandler);
+        BT_ENUM2STRING(RainEmitter);
         BT_ENUM2STRING(RoofTopThunderHandler1);
         BT_ENUM2STRING(RoofTopThunderHandler2);
         BT_ENUM2STRING(RoofTopThunderHandler3);
         BT_ENUM2STRING(TutorialTrigger);
-        BT_ENUM2STRING(Behavior_206);
-        BT_ENUM2STRING(Behavior_209);
+        BT_ENUM2STRING(ForceWeaponSelection);
+        BT_ENUM2STRING(WitchMouthAnimation);
         BT_ENUM2STRING(BuyItem);
         BT_ENUM2STRING(CutSceneCloud);
 
@@ -369,6 +404,7 @@ namespace GamePlay
         PT_ENUM2STRING(MirrorToGrab);
         PT_ENUM2STRING(VaseToGrab);
         PT_ENUM2STRING(LightSensor);
+        PT_ENUM2STRING(MercuryRaySegment);
         PT_ENUM2STRING(GrandfatherClockItem);
         PT_ENUM2STRING(PuzzleSpool);
         PT_ENUM2STRING(PuzzleGameTile);
@@ -376,7 +412,7 @@ namespace GamePlay
         PT_ENUM2STRING(KnightShootsArrow);
         PT_ENUM2STRING(CurtainOpens);
         PT_ENUM2STRING(BuyItem);
-        PT_ENUM2STRING(CutSceneCloud);
+        PT_ENUM2STRING(RenderSuppressed);
         
         return ReturnUnknown((int)t);
     }
@@ -394,6 +430,7 @@ namespace GamePlay
         WT_ENUM2STRING(TrapOrPole);
         WT_ENUM2STRING(Electricity);
         WT_ENUM2STRING(Showel);
+        WT_ENUM2STRING(ShopGold);
 
         return ReturnUnknown((int)t);
     }
@@ -474,10 +511,15 @@ namespace GamePlay
         PropertyAccessorBase props(rawGo);
         BehaviorType btype = props.GetBehaviorType();
 
-        if (btype == BehaviorType::TrackFireAnimation)
+        if (btype == BehaviorType::TrackFireAnimation || btype == BehaviorType::WitchMouthAnimation)
         {
             int torchlightTexAnim = rawGo.m_rawBytes[34];
             int targetTexSlot = rawGo.m_rawBytes[44] + 12;
+            if (torchlightTexAnim < 1 || torchlightTexAnim > 7 || targetTexSlot < 13 || targetTexSlot > 15)
+            {
+                GAME_ERROR(std::invalid_argument("Flame marker requires animation 1..7 and reserved texture slot 13..15."));
+                CO_RETURN;
+            }
             std::wstringstream wss;
             wss << L"ANIMS\\FACKEL" << torchlightTexAnim << ".AN2";
             std::shared_ptr<TextureAnim> torchAnim = CO_AWAIT assets.LoadAsset<TextureAnim>(wss.str());
@@ -494,43 +536,14 @@ namespace GamePlay
             default:
                 assert(false);
             }
-            scene.AddFireAnimation(torchAnim, targetTexSlot, speed);
+            scene.AddFireAnimation(torchAnim, targetTexSlot, speed, btype != BehaviorType::WitchMouthAnimation);
 
         }
-        else if (btype == BehaviorType::LightSource)
+        else if (btype == BehaviorType::Meteor || btype == BehaviorType::MeteorImpact)
         {
-            float lightRadius = 140.f;
-            if (lightRadius > 0.f)
-            {
-                std::shared_ptr<LightSource> light = std::make_shared<FlickeringLight>(&scene);
-                Vector pos = props.GetPosition();
-                float heightOverModel = 5.f * DespToFloat; // depends on the model:
-                if (go.m_renderInst != nullptr && go.m_renderInst->GetRenderable() != nullptr)
-                {
-                    heightOverModel = go.m_renderInst->GetRenderable()->m_localBounds.GetSphereRadius() * 0.20f; // heuristic
-                }
-
-                // slightly move the corona up...
-                pos += Vector(0, heightOverModel * 0.5f, 0);
-                // ..but the light even more
-                light->SetLightHeightOffset(heightOverModel * 0.5f);
-                light->SetPosition(pos);
-                light->SetColor(Color4{ 255,240,180 }, 2.0f);
-                light->SetCoronaColorMod(Color4{ 255,220,140 });
-                light->SetRadius(lightRadius * DespToFloat);
-                scene.AddLightSource(light);
-                light->UpdateGlobalBounds();
-            }
-
-        }
-        else if (btype == BehaviorType::PulsatingLight)
-        {
-            std::shared_ptr<LightSource> light = std::make_shared<PulsatingLight>(&scene); // manages color and radius
-            Vector pos = props.GetPosition();
-            float heightOverModel = 5.f * DespToFloat;
-            pos += Vector(0, heightOverModel, 0);
-            light->SetPosition(pos);
-            scene.AddLightSource(light);
+            const auto animation = CO_AWAIT assets.LoadAsset<TextureAnim>(L"ANIMS\\SCHUSS1.AN2");
+            scene.AddFireAnimation(animation, 15, 1.f, true);
+            scene.SetFireAnimationFrame(15, 0);
         }
         else if (btype == BehaviorType::Moon)
         {
@@ -548,7 +561,6 @@ namespace GamePlay
         {
         case BehaviorType::FogParticle: return std::make_shared<FogParticleObject>(&scene, rawGO);
         case BehaviorType::Flies: return std::make_shared<FliesSwarmObject>(&scene, rawGO);
-        case BehaviorType::BurningFireplace: return std::make_shared<BurningFireplaceObject>(&scene, rawGO);
         }
 
         return std::make_shared<LevelGameObject>(&scene, rawGO);
@@ -570,6 +582,9 @@ namespace GamePlay
 		DrawCallMaterial& mat(materials[0]);
 		mat.m_applyLighting = false;
 		mat.m_transparencyType = TransparencyMode::SkyAlphaBlended;
+        mat.SetOpacity(rawGo.m_level &&
+            rawGo.m_level->GetLevelInfo().m_raw.m_data.skyTint == SkyTint::WhiteFog ?
+                0.25f : PropertyAccessorBase(rawGo).GetSpriteTransparency());
 		mat.ComputeHash();
 		inst.ComputeTransparencyMask();
 	}
@@ -587,20 +602,10 @@ namespace GamePlay
     Vector PropertyAccessorBase::GetEuler() const
     {
         const float DespToRad = (float)(Math::Pi / 256.0);
-        float winX = (float)(m_go.m_rawShorts[14]) * DespToRad;       // pitch
-        float winY = (float)(m_go.m_rawShorts[15] + 256) * DespToRad; // yaw
-        float winZ = (float)(m_go.m_rawShorts[16]) * DespToRad;       // roll
-
-        // correct for coffin, but not for switch in sewer
-        winX = (float)(512 - m_go.m_rawShorts[14]) * DespToRad;       // pitch
-        winY = (float)(m_go.m_rawShorts[15] + 256) * DespToRad; // yaw
-        winZ = (float)(m_go.m_rawShorts[16]) * DespToRad;       // roll
-
-        // testing
-        winX = (float)(512 - m_go.m_rawShorts[14]) * DespToRad;       // pitch
-        winY = (float)(m_go.m_rawShorts[15] + 256) * DespToRad; // yaw
-        winZ = (float)(512 - m_go.m_rawShorts[16]) * DespToRad;       // roll
-
+        // Native 1E48:9C62 rotates X/Z/Y; model vertices already negate X/Y.
+        const float winX = -(float)m_go.m_rawShorts[14] * DespToRad;
+        const float winY = (float)(256 + m_go.m_rawShorts[15]) * DespToRad;
+        const float winZ = (float)m_go.m_rawShorts[16] * DespToRad;
         return Vector(winY, winX, winZ);
 
     }
@@ -766,9 +771,19 @@ namespace GamePlay
 
     float PropertyAccessorBase::GetSpriteTransparency() const
     {
+        if ((GetBehaviorType() == BehaviorType::Ghost || GetBehaviorType() == BehaviorType::SkullInCutScene) &&
+            (GetHealth() != 1000 || m_go.m_rawShorts[21] <= 0))
+        {
+            return 0.f;
+        }
         if (GetDisplayType() != DisplayType::SpriteTransparent)
         {
             return 1.f;
+        }
+        if (GetBehaviorType() == BehaviorType::FogParticle)
+        {
+            // Modern fog uses the full 50..370-unit fade ramp, capped at 40% rather than native full opacity.
+            return std::clamp(m_go.m_rawShorts[21] / 320.f, 0.f, 1.f) * 0.4f;
         }
         short w = __min(m_go.m_rawShorts[21] + 1, (short)6);
         return (float)w / 6.f;

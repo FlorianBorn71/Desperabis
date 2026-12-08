@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../GameDiagnostics.h"
 
 #include <vector>
 #include <mutex>
@@ -20,12 +21,14 @@
     #define CO_AWAIT co_await
     #define CO_RETURN co_return
     #define FUTURE(_T) std::future<_T>
-    #define FORCE_WAIT(_expr) (_expr).wait()
+    #define FORCE_WAIT(_expr) (_expr).get()
+    #define FORCE_GET(_expr) (_expr).get()
 #else
     #define CO_AWAIT
     #define CO_RETURN return
     #define FUTURE(_T) _T
     #define FORCE_WAIT(_expr) _expr
+    #define FORCE_GET(_expr) _expr
 #endif
 
 
@@ -38,6 +41,7 @@ struct ProfilingStats
         m_max_duration_visibility = __max(m_max_duration_visibility, m_duration_visibility);
         m_max_duration_rendering = __max(m_max_duration_rendering, m_duration_rendering);
         m_max_duration_update = __max(m_max_duration_update, m_duration_update);
+        m_max_duration_game = __max(m_max_duration_game, m_duration_game);
     }
 
     void ResetMax()
@@ -45,6 +49,7 @@ struct ProfilingStats
         m_max_duration_visibility = {};
         m_max_duration_rendering = {};
         m_max_duration_update = {};
+        m_max_duration_game = {};
     }
 
     void ResetRenderStats()
@@ -56,10 +61,12 @@ struct ProfilingStats
     ProfilingDuration m_duration_visibility = {};
     ProfilingDuration m_duration_rendering = {};
     ProfilingDuration m_duration_update = {};
+    ProfilingDuration m_duration_game = {};
 
     ProfilingDuration m_max_duration_visibility = {};
     ProfilingDuration m_max_duration_rendering = {};
     ProfilingDuration m_max_duration_update = {};
+    ProfilingDuration m_max_duration_game = {};
 
     std::wstring m_debugString;
 };
@@ -94,6 +101,7 @@ class Camera;
 struct Color4;
 struct DrawCall;
 struct DrawCallMaterial;
+class Font;
 struct Frustum;
 class GameObject;
 struct GridCell;
@@ -114,6 +122,8 @@ class Renderer;
 class Renderable;
 class RenderableInstance;
 class Scene;
+class TextMesh;
+class TextMeshInstance;
 class Texture;
 class TextureAnim;
 struct TextureLoadingContext;

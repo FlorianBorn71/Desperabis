@@ -5,6 +5,7 @@
 #include <Renderer/Renderable.h>
 #include <Renderer/Camera.h>
 #include <Renderer/LightSource.h>
+#include <Renderer/TextMesh.h>
 #include <Asset/GridCellArray.h>
 
 
@@ -13,6 +14,8 @@ void VisibilityResult::Reset()
 {
     m_mainCamera = nullptr;
     m_visibleInstances.Reset();
+    m_foregroundInstances.Reset();
+    m_visibleTextMeshInstances.clear();
 #ifdef ENABLE_ADVANCED_RENDERING
     m_visibileLights.clear();
     m_visibileCoronas.clear();
@@ -92,7 +95,6 @@ void DefaultVisibilityContext::DetermineVisibleInstances(VisibilityResult& resul
     VisibilityResult::InstanceCollection& list_o(target.m_opaqueInstances);
     VisibilityResult::InstanceCollection& list_t(target.m_transparentInstances);
     VisibilityResult::InstanceCollection& list_s(target.m_skyInstances);
-    VisibilityResult::InstanceCollection& list_f(target.m_burningInstances);
 
 	auto AddBurningLight = [&](const RenderableInstance* inst, bool performLightVisibleTest)
 	{
@@ -105,7 +107,7 @@ void DefaultVisibilityContext::DetermineVisibleInstances(VisibilityResult& resul
 			{
 				return;
 			}
-			Color4 col = { 255,230,180,255 };
+			Color4 col = { 255,160,50,255 };
 			float f = inst->m_fireIntensity;
 			float intensity = f * 2.f * (0.7f + 0.4f * sinf(f * 111.f) + 0.15f * sinf(f * 261.f) + 0.07f * cosf(f * 391.f));
 			PackedLightSourceParams& lightEntry = result.m_visibileLights.emplace_back();
@@ -114,46 +116,53 @@ void DefaultVisibilityContext::DetermineVisibleInstances(VisibilityResult& resul
 	};
 
 
-    auto AddInstanceToBuckets = [&](const RenderableInstance* inst)
+    auto AddInstanceToBuckets = [&](const RenderableInstance* inst, VisibilityResult::VisibleInstances& bucket)
     {
-		target.m_visibleTransparencyTypes |= inst->GetUsedTransparencyMask();
+		bucket.m_visibleTransparencyTypes |= inst->GetUsedTransparencyMask();
 		// sort into buckets
 		if (inst->HasOpaqueMaterials())
 		{
-			VisibilityResult::InstanceAndHash& entry = list_o.emplace_back();
+			VisibilityResult::InstanceAndHash& entry = bucket.m_opaqueInstances.emplace_back();
 			entry.m_instance = inst;
 			entry.m_sortingHash = inst->ComputeOpaqueSortingHash();
 		}
 		if (inst->HasTransparentMaterials())
 		{
-			VisibilityResult::InstanceAndHash& entry = list_t.emplace_back();
+			VisibilityResult::InstanceAndHash& entry = bucket.m_transparentInstances.emplace_back();
 			entry.m_instance = inst;
 			entry.m_sortingHash = inst->ComputeTransparentSortingHash(cameraPos);
 		}
 		if (inst->HasSkyMaterials())
 		{
-			VisibilityResult::InstanceAndHash& entry = list_s.emplace_back();
+			VisibilityResult::InstanceAndHash& entry = bucket.m_skyInstances.emplace_back();
 			entry.m_instance = inst;
 			entry.m_sortingHash = inst->ComputeSkySortingHash();
 		}
 		if (inst->m_fireIntensity > 0.f)
 		{
-			VisibilityResult::InstanceAndHash& entry = list_f.emplace_back();
+            bucket.m_visibleTransparencyTypes |= TransparencyModeMask::AdditiveBit;
+			VisibilityResult::InstanceAndHash& entry = bucket.m_burningInstances.emplace_back();
 			entry.m_instance = inst;
 			entry.m_sortingHash = inst->ComputeOpaqueSortingHash(); // since flames are all additively rendered, we can as well sort by renderstate
 			// add a light source implicitly:
 			AddBurningLight(inst, false); //  no need to test visibility since the object itself is visible
 		}
 #ifdef ENABLE_ADVANCED_RENDERING
-		bool useReflection;
-		float waterHeight;
-
-		if (collectWaterReceiver && inst->RetrieveWaterProperties(useReflection, waterHeight))
+		if (collectWaterReceiver && &bucket == &target && inst->HasWaterMaterials())
 		{
-			VisibilityResult::VisibleWaterLevel& level = result.CreateWaterReceiver(useReflection, waterHeight);
-			VisibilityResult::InstanceAndHash& entry = level.m_waterReceiver.emplace_back();
-			entry.m_instance = inst;
-			entry.m_sortingHash = inst->ComputeOpaqueSortingHash();
+            const auto& draws = inst->GetRenderable()->m_drawCalls;
+            for (int drawIndex = 0; drawIndex < static_cast<int>(draws.size()); ++drawIndex)
+            {
+                bool useReflection;
+                float waterHeight;
+                if (!inst->RetrieveWaterProperties(useReflection, waterHeight, drawIndex)) { continue; }
+                if (useReflection && cameraPos.GetY() < waterHeight) { useReflection = false; }
+                VisibilityResult::VisibleWaterLevel& level = result.CreateWaterReceiver(useReflection, waterHeight);
+                VisibilityResult::InstanceAndHash& entry = level.m_waterReceiver.emplace_back();
+                entry.m_instance = inst;
+                entry.m_sortingHash = inst->ComputeOpaqueSortingHash();
+                entry.m_drawCallIndex = drawIndex;
+            }
 		}
 #endif
     };
@@ -165,14 +174,20 @@ void DefaultVisibilityContext::DetermineVisibleInstances(VisibilityResult& resul
         {
             continue;
         }
+        if (inst->m_foreground && !collectWaterReceiver) { continue; }
+        auto& bucket = inst->m_foreground ? result.m_foregroundInstances : target;
 
         TransparencyModeMask transpMask = inst->GetUsedTransparencyMask();
         if (m_performFrustumClipping && (transpMask & TransparencyModeMask::AllSky) == TransparencyModeMask::None)
         {
             inst->UpdateGlobalBounds();
             const BoundingVolume& bounds = inst->GetGlobalBounds();
+            if (grid && !inst->m_foreground && !grid->IsIslandVisible(bounds.m_visibilityIsland))
+            {
+                continue;
+            }
             
-            if ((grid != nullptr && !grid->IsVisible(bounds)) || !camFrustum.IsVolumeVisible(bounds))
+            if ((grid != nullptr && !inst->m_foreground && !grid->IsVisible(bounds)) || !camFrustum.IsVolumeVisible(bounds))
             {
                 if (inst->m_fireIntensity > 0.f) // even when not visible, fire light may need to be added
                 {
@@ -184,22 +199,29 @@ void DefaultVisibilityContext::DetermineVisibleInstances(VisibilityResult& resul
 
         // instance is visible...add itself and the sub instances (without further checks)
 
-        if (inst->GetRenderable()->HasOwnDrawcalls())
+        if (inst->GetRenderable()->HasOwnDrawcalls() ||
+            (inst->m_fireIntensity > 0.f && inst->GetRenderable()->m_numPositions > 0))
         {
-            AddInstanceToBuckets(inst.get());
+            AddInstanceToBuckets(inst.get(), bucket);
         }
         inst->PrepareSubInstancesForRendering();
 
         // sub instances:
         for (const RenderableInstance& subInst : inst->m_subInstances)
         {
-			AddInstanceToBuckets(&subInst);
+			AddInstanceToBuckets(&subInst, bucket);
         }
     }
 
     SortCollection(list_o);
     SortCollection(list_t);
     SortCollection(list_s);
+    if (collectWaterReceiver)
+    {
+        SortCollection(result.m_foregroundInstances.m_opaqueInstances);
+        SortCollection(result.m_foregroundInstances.m_transparentInstances);
+        SortCollection(result.m_foregroundInstances.m_skyInstances);
+    }
 #ifdef ENABLE_ADVANCED_RENDERING
     if (collectWaterReceiver)
     {
@@ -288,6 +310,14 @@ void DefaultVisibilityContext::ComputeResultFor(const Camera* camera, const Scen
    
     // determine visible instances in normal view
     DetermineVisibleInstances(result, result.m_visibleInstances, scene, cameraPos, m_frustum, grid, visSettings, true);
+
+    for (const std::shared_ptr<TextMeshInstance>& textInstance : scene->GetTextMeshInstances())
+    {
+        if (textInstance != nullptr && textInstance->GetVisible() && textInstance->GetMesh() != nullptr && textInstance->GetMesh()->IsValid())
+        {
+            result.m_visibleTextMeshInstances.push_back(textInstance.get());
+        }
+    }
 
 #ifdef ENABLE_ADVANCED_RENDERING
     // water rendering

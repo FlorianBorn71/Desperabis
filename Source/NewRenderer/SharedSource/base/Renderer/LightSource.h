@@ -5,22 +5,24 @@
 
 struct PackedLightSourceParams
 {
-    inline void SetLight(float x, float y, float z, float radius, const Color4& color, float multiplier = 1.f)
+    inline void SetLight(float x, float y, float z, float radius, const Color4& color,
+        float multiplier = 1.f, float specularAmount = 1.f)
     {
 		Vector4 colF = color.ToFloat(multiplier);
 		PositionAndRadius = { x, y, z, radius };
-        ColorAndPadding = { colF.x, colF.y, colF.z, 1.f }; //.w yet unused
+        ColorAndPadding = { colF.x, colF.y, colF.z, specularAmount };
     }
 
-    inline void SetCorona(float x, float y, float z, float radius, const Color4& color, float multiplier = 1.f)
+    inline void SetCorona(float x, float y, float z, float radius, const Color4& color,
+        float multiplier = 1.f, float depthBias = 0.f)
 	{
 		Vector4 colF = color.ToFloat(multiplier);
 		PositionAndRadius = { x, y, z, radius };
-        ColorAndPadding = { colF.x, colF.y, colF.z, 1.f }; //.w yet unused
+        ColorAndPadding = { colF.x, colF.y, colF.z, depthBias };
 	}
 
     Float4Storage PositionAndRadius;
-    Float4Storage ColorAndPadding;
+    Float4Storage ColorAndPadding; // Light W: specular amount. Corona W: world-unit depth-test bias.
 };
 
 
@@ -45,6 +47,10 @@ public:
     {
         return m_coronaSize;
     }
+    float GetSpecularAmount() const { return m_specularAmount; }
+    void SetSpecularAmount(float amount);
+    float GetCoronaDepthBias() const { return m_coronaDepthBias; }
+    void SetCoronaDepthBias(float distance);
     float GetEffectiveCoronaSize() const
     {
         return m_coronaSize < 0.f ? (m_radius * 0.2f * DespRelativeInvScaling) : m_coronaSize;
@@ -72,6 +78,7 @@ public:
 
     void SetCoronaSize(float r)
     {
+        m_globalBoundsDirty = true;
         m_coronaSize = r;
     }
 
@@ -88,11 +95,25 @@ protected:
     float m_multiplier = 1.f;
     float m_coronaSize = -1.f; // if <0, then use fraction of radius
     float m_heightOffset = 0.f;
-    Color4 m_color, m_coronaColorMod;
+    Color4 m_color, m_coronaColorMod{255,255,255,255};
     bool m_globalBoundsDirty = true;
+    float m_specularAmount = 1.f;
+    float m_coronaDepthBias = 0.f;
     BoundingVolume m_globalBounds;
 };
 
+
+class LightFlashSource : public LightSource
+{
+public:
+    LightFlashSource(Scene* scene, float fadeInSeconds, float fadeOutSeconds);
+    void Update(double elapsedTime) override;
+    bool FillLightParams(PackedLightSourceParams& dst) const override;
+    bool IsFinished() const;
+private:
+    double m_age = 0.0;
+    float m_fadeIn, m_fadeOut;
+};
 
 class FlickeringLight : public LightSource
 {
@@ -112,11 +133,12 @@ private:
 class PulsatingLight : public LightSource
 {
 public:
-    PulsatingLight(Scene* scene);
+    PulsatingLight(Scene* scene, float intensity = 1.f);
     virtual ~PulsatingLight() = default;
 
     virtual void Update(double elapsedTime) override final;
 private:
+    float m_intensity = 1.f;
     double m_phase = 0.f;
     double m_speed = 1.0f;
 };
@@ -125,8 +147,16 @@ private:
 class PlayerLight : public LightSource
 {
 public:
+    enum class Mode { Off, Blue, Normal, Submarine };
+
     PlayerLight(Scene* scene);
     virtual ~PlayerLight() = default;
 
+    void SetMode(Mode mode);
+    Mode GetMode() const { return m_mode; }
     virtual void Update(double elapsedTime) override final;
+
+private:
+    Mode m_mode = Mode::Normal;
+    double m_bluePhase = 0.0;
 };

@@ -9,6 +9,9 @@
 #include <Scene/GameObject.h>
 #include <Renderer/RenderableInstance.h>
 #include <GamePlay/GamePlay.h>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 
 
 // gameplay level index to level file
@@ -93,7 +96,7 @@ void Level::InitLevelInfo(const LevelInfo& info)
 {
     m_levelInfo = info;
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
     {
         const LevelInfo::WaterSlot& src(m_levelInfo.m_raw.m_data.water[i]);
         m_cellArray.m_waterHeights[i] = (float)src.height * -10.f * DespToFloat;
@@ -104,6 +107,7 @@ void Level::InitLevelInfo(const LevelInfo& info)
 
 FUTURE(void) Level::Load(int index, const LevelInfo& info)
 {
+    m_isSaveGame = false;
     m_levelIndex = index;
     InitLevelInfo(info);
 
@@ -134,16 +138,13 @@ FUTURE(void) Level::Load(int index, const LevelInfo& info)
 
 
 
-FUTURE(void) Level::LoadFromSaveGame(std::wstring_view filename, const std::vector<LevelInfo>& infos)
+FUTURE(void) Level::LoadFromSaveGame(std::wstring_view filename, const std::vector<LevelInfo>&)
 {
 //    CO_AWAIT SaveGameAnalysis();
 
     std::wstring path = FileManager::Instance().FilenameToNative(filename);
     std::vector<byte> fileData = CO_AWAIT FileManager::Instance().ReadDataFuture(path);
-    CO_AWAIT ReadSaveGame(fileData.data(), (int)fileData.size(), infos);
-
-    // save state again
-    FORCE_WAIT(FileManager::Instance().WriteDataFuture(L"STAND2.SPL", fileData));
+    CO_AWAIT LoadSaveGameData(fileData.data(), (int)fileData.size());
 
     /*
     Windows::Storage::StorageFolder^ storageFolder = ApplicationData::Current->LocalFolder;
@@ -184,44 +185,27 @@ namespace
     }
 }
 
-uint16_t ComputeChecksum(const byte* rawData, int dataSize)
-{
-    uint16_t* asShort = (uint16_t *)rawData;
-    uint16_t* csPos = (uint16_t*)(rawData + dataSize - 4);
-    uint16_t previousSum = *csPos;
-
-    uint16_t sum = 0;
-    for (int i = 0; i < dataSize - 4; i++)
-    {
-        sum += rawData[i];
-    }
-
-    *csPos = sum;
-
-    return sum;
-}
-
-/*
-void StoreChecksum(const byte* rawData, int dataSize, uint16_t val)
-{
-    uint16_t* csPos = (uint16_t*)(rawData + dataSize - 4);
-    *csPos = val;
-}
-*/
-
 void Level::ReadLevelData(const byte* rawData, int dataSize, bool readSize)
 {
+    const int headerSize = readSize ? 4 : 0;
+    if (!rawData || dataSize < headerSize)
+    {
+        throw std::invalid_argument("Level geometry requires complete dimensions and seven native planes.");
+    }
+    int width = GridCellArray::Width;
+    int height = GridCellArray::Height;
     if (readSize)
     {
-        m_cellArray.m_sizeX = ReadShort(rawData);
-        m_cellArray.m_sizeZ = ReadShort(rawData);
-        m_cellArray.m_sizeX++;
-        m_cellArray.m_sizeZ++;
+        width = ReadShort(rawData) + 1;
+        height = ReadShort(rawData) + 1;
     }
-    int count = m_cellArray.m_sizeX * m_cellArray.m_sizeZ;
+    if (width < 1 || height < 1 || width > GridCellArray::Width || height > GridCellArray::Height ||
+        dataSize - headerSize < 7 * width * height)
+    {
+        throw std::invalid_argument("Level geometry requires seven complete planes fitting the native 50x40 grid.");
+    }
+    const int count = width * height;
     
-    byte* baseData = (byte *)rawData;
-   // const byte* stuffBefore = Advance(rawData, count);
     const byte* wallTextures = Advance(rawData, count);
     const byte* rawDataFloor = Advance(rawData, count);
     const byte* rawDataCeiling = Advance(rawData, count);
@@ -230,21 +214,29 @@ void Level::ReadLevelData(const byte* rawData, int dataSize, bool readSize)
     const byte* rawDataWalls = Advance(rawData, count);
     const byte* rawDataMaterials = Advance(rawData, count);
 
-    m_cellArray.m_cell.resize(count);
     float scale = DespToFloat * -2.0f;
+    GridCell padding{};
+    padding.m_floorHeight = 255.f * scale;
+    padding.m_ceilingHeight = padding.m_floorHeight - 50.f * scale;
+    padding.m_brightness.Set(100, 100, 100, 0);
+    m_cellArray.m_sizeX = GridCellArray::Width;
+    m_cellArray.m_sizeZ = GridCellArray::Height;
+    m_cellArray.m_authoredSizeX = width;
+    m_cellArray.m_authoredSizeZ = height;
+    m_cellArray.m_cell.assign(GridCellArray::Width * GridCellArray::Height, padding);
     int i = 0;
-    for (int y = 0; y < m_cellArray.m_sizeZ; y++)
+    for (int y = 0; y < height; y++)
     {
-        for (int x = 0; x < m_cellArray.m_sizeX; x++, i++)
+        for (int x = 0; x < width; x++, i++)
         {
-            GridCell& cell(m_cellArray.m_cell[i]);
+            GridCell& cell(m_cellArray.GetCell(x, y));
             cell.m_floorHeight = (float)rawDataHeight[i] * scale;
             cell.m_ceilingHeight = cell.m_floorHeight - (float)rawDataCeilingHeight[i] * scale;
             cell.m_wallTextures = wallTextures[i];
             cell.m_walls = rawDataWalls[i];
-            byte collision = cell.m_walls & 15;
+            byte collision = cell.m_walls & 31;
             cell.m_waterSlot = (WaterSlotIndex)collision;
-            if (cell.m_waterSlot<WaterSlotIndex::WaterSlot1 || cell.m_waterSlot>WaterSlotIndex::WaterSlot3)
+            if (cell.m_waterSlot<WaterSlotIndex::WaterSlot1 || cell.m_waterSlot>WaterSlotIndex::WaterSlot4)
                 cell.m_waterSlot = WaterSlotIndex::None;
             cell.m_floor = rawDataFloor[i];
             cell.m_ceiling = rawDataCeiling[i];
@@ -254,7 +246,7 @@ void Level::ReadLevelData(const byte* rawData, int dataSize, bool readSize)
             cell.m_relevantForVisibility = false;
 //            cell.m_relevantForVisibility = cell.m_ceiling != 0 || cell.m_floor != 0 || cell.m_wallTextures != 0;
             int c = rawDataWalls[i];
-            int brightness = (int)(c >> 4) * 155 / 15 + 100;
+            int brightness = (int)(c >> 5) * 155 / 7 + 100;
             cell.m_brightness.Set(brightness, brightness, brightness, 0);
         }
     }
@@ -266,6 +258,8 @@ void Level::ReadLevelData(const byte* rawData, int dataSize, bool readSize)
 
 void Level::ReadGameObjects(const byte* rawData, int dataSize)
 {
+    m_mutableTextureSlots = {};
+    m_texturePixelRevisions = {};
 #ifdef _DEBUG
     std::string str0 = ByteArrayToStr(rawData, 54); // DEBUG
 #endif
@@ -279,13 +273,53 @@ void Level::ReadGameObjects(const byte* rawData, int dataSize)
     for (int i = 0; i < count; i++, go++, rawData+= objSize)
     {
         go->m_level = this;
-        go->m_objectNumber = i; // +1 for one-base?
+        go->m_objectNumber = i; // Zero-based OBJPOS record; native world slot is i + 2.
 
 //        ((byte*)rawData)[8] = 0; // turn off behavior in savegame
         memcpy(go->m_rawBytes, rawData, objSize);
+        const GamePlay::PropertyAccessorBase properties(*go);
+        if (properties.GetHealth() > 0 && properties.GetBehaviorType() == GamePlay::BehaviorType::UnderwaterTextureNoise)
+        {
+            const int slot = go->m_rawShorts[17];
+            const auto texture = m_levelInfo.GetLevelTexture(slot);
+            if (!texture) { throw std::invalid_argument("Texture-noise target requires a loaded level texture."); }
+            if (!m_mutableTextureSlots.at(slot))
+            {
+                auto local = std::make_shared<Texture>(*texture);
+                AssetManager::Instance().RegisterAsset(*local);
+                m_levelInfo.m_loadedTexture[slot] = std::move(local);
+                m_mutableTextureSlots[slot] = true;
+            }
+        }
     }
 }
 
+
+bool Level::SynchronizeTexturePixels(std::size_t slot, std::uint16_t width, std::uint16_t height,
+    const std::vector<byte>& pixels, std::uint64_t revision)
+{
+    if (slot >= m_mutableTextureSlots.size() || !m_mutableTextureSlots[slot] ||
+        width == 0 || height == 0 || pixels.size() != static_cast<std::size_t>(width) * height)
+    {
+        throw std::invalid_argument("Texture synchronization requires an authored mutable slot and complete pixels.");
+    }
+    if (m_texturePixelRevisions[slot] == revision) { return false; }
+    auto texture = m_levelInfo.GetLevelTexture(static_cast<int>(slot));
+    if (!texture || texture->m_width != width || texture->m_height != height)
+    {
+        throw std::invalid_argument("Mutable texture dimensions must match the loaded level asset.");
+    }
+    TextureLoadingContext data;
+    const auto& palette = AssetManager::Instance().GetDefaultPalette();
+    data.m_rgbaData.reserve(pixels.size());
+    for (const byte index : pixels) { data.m_rgbaData.push_back(palette.GetEntry(index)); }
+    Texture uploaded(*texture);
+    Renderer::Instance().CreateTexture(uploaded, data);
+    texture->m_runtime = std::move(uploaded.m_runtime);
+    texture->m_runtimeHighres.reset();
+    m_texturePixelRevisions[slot] = revision;
+    return true;
+}
 
 void Level::ReadCollisionMap(const byte* rawData, int dataSize)
 {
@@ -411,6 +445,10 @@ namespace
         vertices.emplace_back().SetTextured(v1, col, { u1,0 });
         vertices.emplace_back().SetTextured(v2, col, { u1,1 });
         vertices.emplace_back().SetTextured(v3, col, { u0,1 });
+        for (int i = vertexStart; i < vertexStart + 4; ++i)
+        {
+            vertices[i].NormalGroup = 2 + static_cast<uint16_t>(heightAt);
+        }
         //Vertex.GenerateNormals(vertices, vertexStart, 4, !isFloor);
 
         if (heightAt != HeightLevel::Ceiling)
@@ -449,6 +487,19 @@ namespace
 		ModelConversionContext m_conversion;
 		LevelVertexCache m_vertexCache;
 		std::vector<DrawCall> m_dcs;
+        struct MutableDrawCall
+        {
+            int column, row;
+            DrawCall drawCall;
+        };
+        std::vector<MutableDrawCall> m_mutableWalls;
+        struct MutableFloorDrawCall
+        {
+            std::size_t floorIndex;
+            bool replacement;
+            DrawCall drawCall;
+        };
+        std::vector<MutableFloorDrawCall> m_mutableFloors;
 	};
 
 
@@ -464,6 +515,8 @@ namespace
         }
         inst->m_tintColor = { 255,255,255,255 };
 		inst->m_fireIntensity = 0.f;
+        inst->m_renderOrder = display == GamePlay::DisplayType::SpriteScissorRect ?
+            RenderOrder::Scissored : RenderOrder::Normal;
 
         DrawCallMaterial& overrideMat = inst->m_materialOverride.emplace_back();
         overrideMat = spriteMesh->m_drawCalls[0].m_material;
@@ -524,7 +577,19 @@ namespace
 } // anonymous namespace
 
 
-void Level::AddStaticCellObject(int x, int y, byte rawVal, HeightLevel atHeight)
+void Level::ApplyFloorSurface(RenderableInstance& instance, byte surface)
+{
+    const int selector = surface & 31;
+    // DS:0472 supplies native render-table arguments 80/15/15, not display IDs.
+    const auto display = selector == 29 ? static_cast<GamePlay::DisplayType>(80) :
+        selector >= 30 ? GamePlay::DisplayType::VectorOilTint : GamePlay::DisplayType::VectorNormal;
+    if (!GamePlay::IsVectorDisplayType(display, instance.m_tintColor, instance.m_fireIntensity))
+    {
+        throw std::logic_error("Static floor surface requires a supported vector display.");
+    }
+}
+
+RenderableInstancePtr Level::AddStaticCellObject(int x, int y, byte rawVal, HeightLevel atHeight, bool correctInitialPlacement)
 {
     auto staticGeom0 = m_levelInfo.GetModelAnim(2);
     auto staticGeom1 = m_levelInfo.GetModelAnim(3);
@@ -538,7 +603,7 @@ void Level::AddStaticCellObject(int x, int y, byte rawVal, HeightLevel atHeight)
         float pitch = isFloor ? 0.f : Math::Pi;
         ModelAnim* modelAnim = (c >= 160) ? staticGeom1.get() : staticGeom0.get();
         if (modelAnim == nullptr)
-            return;
+            return nullptr;
         int frame = c & 31;
         int anim = frame / 5;
         int animFrame = frame % 5;
@@ -552,20 +617,42 @@ void Level::AddStaticCellObject(int x, int y, byte rawVal, HeightLevel atHeight)
             Matrix4 matrix = Matrix4::CreateTransform(center, euler);
             std::shared_ptr<RenderableInstance> inst = std::make_shared<RenderableInstance>(tile, (uint32_t)GamePlay::VisibilityFilter::Walls);
             m_levelInfo.AssignLevelTextures(*inst);
+            inst->ComputeTransparencyMask();
             inst->SetTransform(matrix);
             inst->UpdateGlobalBounds();
+            // Fresh polygonal floor decals need depth-buffer clearance; saved scenes keep their existing placement.
+            if (correctInitialPlacement && isFloor && !m_isSaveGame && !m_cellArray.GetCell(x, y).IsWaterSurface() &&
+                inst->GetGlobalBounds().IsValid())
+            {
+                const auto& box = inst->GetGlobalBounds().m_box;
+                if (inst->HasWaterMaterials() ||
+                    (box.m_max.GetY() - box.m_min.GetY() <= 2.f * DespToFloat &&
+                        std::abs(center.GetY() - GetHeightAtPos(center)) <= 8.f * DespToFloat))
+                {
+                    center.Set(center.GetX(), GetHeightAtPos(center) + 2.f * DespToFloat, center.GetZ());
+                    inst->SetTranslation(center);
+                    inst->UpdateGlobalBounds();
+                }
+            }
             // no scene yet, but we want to set the tile assignment manually anyway:
             BoundingVolume& vol = inst->ModifyGlobalBounds();
             vol.m_tileRange.m_minX = vol.m_tileRange.m_maxX = (int8_t)x;
 			vol.m_tileRange.m_minZ = vol.m_tileRange.m_maxZ = (int8_t)y;
-            vol.m_visibilityIsland = m_cellArray.GetCell(x, y).m_visibilityIsland;
+            inst->SetVisibilityIsland(m_cellArray.GetCell(x, y).m_visibilityIsland);
             m_wallGeometry.push_back(inst);
+            if (isFloor)
+            {
+                ApplyFloorSurface(*inst, m_cellArray.GetCell(x, y).m_walls);
+                m_floorModels.push_back({ x, y, inst });
+            }
+            return inst;
         }
         else
         {
-            assert(false);
+            GAME_ERROR_AND_RETURN_VALUE(std::runtime_error("Static floor/ceiling tile references an unavailable model frame."), nullptr);
         }
     }
+    return nullptr;
 }
 
 
@@ -573,13 +660,12 @@ float SkyVerticalScale = 0.86f;
 float SkyVerticalOffset = -0.06f; // move full skybox slightly below horizon
 float SkyRotationOffset = -0.48f; // angle in rad
 
-void Level::CreateSkyCylinderMesh(std::vector<DrawCall>& drawcalls, ModelLoadingContext& context, ModelConversionContext& conversion, Texture* skyTexture, float repetitionsU, float relHeight, const Color4& col, TransparencyMode transparency)
+void Level::CreateSkyCylinderMesh(std::vector<DrawCall>& drawcalls, ModelLoadingContext& context, ModelConversionContext& conversion, Texture* skyTexture, float repetitionsU, float relHeight, const Color4& col, TransparencyMode transparency, bool mirrorUpperBand)
 {
 	auto& indices(conversion.m_sortedIndices);
 	auto& positions(context.m_vertexPos);
 	auto& vertices(conversion.m_vertices);
     const int firstIndex = (int)indices.size();
-    const int firstVertex = (int)vertices.size();
 
 	float r = 1.0f;
     float height = r * relHeight;
@@ -592,34 +678,33 @@ void Level::CreateSkyCylinderMesh(std::vector<DrawCall>& drawcalls, ModelLoading
 	const float scaleU = repetitionsU / (float)subDiv; // sky fits 4 times
 	float bottomV = 1.f - (0.5f / (float)skyTexture->m_height); // border clamp
 
-	for (int yaw = 0; yaw <= subDiv; yaw++)
-	{
-		float a0 = (float)yaw * scaleAngle + SkyRotationOffset;
-		float u0 = (float)yaw * scaleU;
-
-		auto AddVertex = [&](float a, float h, const Vector2& tc)
-		{
-			uint16_t idx = (uint16_t)positions.size();
-			positions.emplace_back() = { cosf(a) * r, h * SkyVerticalScale + SkyVerticalOffset, sinf(a) * r, 1.0f };
-			vertices.emplace_back().SetTextured(idx, col, tc);
-		};
-
-		// top:
-		AddVertex(a0, height, Vector2{ u0, 0 });
-		// bottom:
-		AddVertex(a0, 0, Vector2{ u0, bottomV });
-
-		if (yaw > 0)
-		{
-			uint16_t vertexStart = (uint16_t)(firstVertex + (yaw - 1) * 2);
-			indices.push_back(vertexStart + 2);
-			indices.push_back(vertexStart + 3);
-			indices.push_back(vertexStart + 0);
-			indices.push_back(vertexStart + 3);
-			indices.push_back(vertexStart + 1);
-			indices.push_back(vertexStart + 0);
-		}
-	}
+    for (int band = 0; band < (mirrorUpperBand ? 2 : 1); ++band)
+    {
+        const int firstVertex = (int)vertices.size();
+        for (int yaw = 0; yaw <= subDiv; yaw++)
+        {
+            float a0 = (float)yaw * scaleAngle + SkyRotationOffset;
+            float u0 = (float)yaw * scaleU;
+            auto AddVertex = [&](float h, float v)
+            {
+                uint16_t idx = (uint16_t)positions.size();
+                positions.emplace_back() = { cosf(a0) * r, h * SkyVerticalScale + SkyVerticalOffset, sinf(a0) * r, 1.0f };
+                vertices.emplace_back().SetTextured(idx, col, Vector2{u0, v});
+            };
+            AddVertex(height * (band + 1), band == 0 ? 0.f : bottomV);
+            AddVertex(height * band, band == 0 ? bottomV : 0.f);
+            if (yaw > 0)
+            {
+                uint16_t vertexStart = (uint16_t)(firstVertex + (yaw - 1) * 2);
+                indices.push_back(vertexStart + 2);
+                indices.push_back(vertexStart + 3);
+                indices.push_back(vertexStart + 0);
+                indices.push_back(vertexStart + 3);
+                indices.push_back(vertexStart + 1);
+                indices.push_back(vertexStart + 0);
+            }
+        }
+    }
 
 	DrawCall& dc = drawcalls.emplace_back();
 	dc.m_material.m_texture = skyTexture;
@@ -708,7 +793,7 @@ void Level::CreateSkyGeometry()
     Color4 skyTint = GetSkyTintColor(m_levelInfo.m_raw.m_data.skyTint);
     const float baseRepetitions = 4.f;
     Texture* skyTexture = m_levelInfo.m_skyTexture.get();
-    CreateSkyCylinderMesh(m_skyRenderable->m_drawCalls, context, conversion, skyTexture, baseRepetitions, 1.f, skyTint, TransparencyMode::SkyOpaque);
+    CreateSkyCylinderMesh(m_skyRenderable->m_drawCalls, context, conversion, skyTexture, baseRepetitions, 1.f, skyTint, TransparencyMode::SkyOpaque, true);
 
     // Stars
     if (m_levelInfo.m_raw.m_data.amoutOfStars > 0)
@@ -723,6 +808,9 @@ void Level::CreateSkyGeometry()
         float repeatU = floorf(baseRepetitions * (float)skyTexture->m_width / (float)skyline->m_width);
         float relHeight = baseRepetitions / repeatU; // (float)skyline->m_height / (float)skyTexture->m_height;
 		CreateSkyCylinderMesh(m_skyRenderable->m_drawCalls, context, conversion, skyline, repeatU, relHeight, skyTint, TransparencyMode::SkyOpaque);
+        auto& skylineMaterial = m_skyRenderable->m_drawCalls.back().m_material;
+        skylineMaterial.m_useAlphaTest = true;
+        skylineMaterial.ComputeHash();
     }
     
     m_skyRenderable->m_runtime = Renderer::Instance().CreateModelBuffers(conversion);
@@ -730,12 +818,12 @@ void Level::CreateSkyGeometry()
 
 void Level::CreateLightmap()
 {
-    if (m_lightmap != nullptr)
+    if (m_lightmap != nullptr && !m_lightmapDirty)
     {
         return;
     }
 
-    m_lightmap = std::make_shared<Texture>();
+    if (!m_lightmap) { m_lightmap = std::make_shared<Texture>(); }
     m_lightmap->m_width = m_cellArray.m_sizeX;
     m_lightmap->m_height = m_cellArray.m_sizeZ;
 
@@ -762,6 +850,7 @@ void Level::CreateLightmap()
 
     Renderer::Instance().CreateTexture(*m_lightmap, thisData);
     m_lightmap->m_runtimeHighres = m_lightmap->m_runtime;
+    m_lightmapDirty = false;
 }
 
 
@@ -778,14 +867,64 @@ void Level::CreateWallGeometry()
     bool addWalls = true;
     bool addFloor = true;
     bool addCeiling = true;
-    bool addWater = true;
 
     std::unique_ptr<IslandWallConversion> perIslandConversion[256];
     int maxIslands = 0;
-
-    for (int y = 0; y < m_cellArray.m_sizeZ - 1; y++)
+    std::vector<bool> mutableTiles(m_cellArray.m_cell.size(), false);
+    for (const auto& object : m_rawGameObject)
     {
-        for (int x = 0; x < m_cellArray.m_sizeX - 1; x++)
+        const GamePlay::PropertyAccessorBase props(object);
+        if (!props.Isvalid() || props.GetCollisionType() != GamePlay::CollisionType::WallDestruction) { continue; }
+        // Same one-based DOS tile conversion as GameCore's wall-destruction path.
+        const int column = object.m_rawShorts[6] / 100 - 1;
+        const int row = 40 - object.m_rawShorts[8] / 100;
+        if (!m_cellArray.IsInside(column, row))
+        {
+            GAME_ERROR(std::runtime_error("Wall-destruction object is outside level geometry."));
+            continue;
+        }
+        mutableTiles[row * m_cellArray.m_sizeX + column] = true;
+    }
+    std::vector<int> mutableFloorIndices(m_cellArray.m_cell.size(), -1);
+    for (const auto& object : m_rawGameObject)
+    {
+        const GamePlay::PropertyAccessorBase props(object);
+        if (!props.Isvalid() || props.GetBehaviorType() != GamePlay::BehaviorType::ExtinguishLava) { continue; }
+        int x = object.m_rawShorts[6];
+        int z = object.m_rawShorts[8];
+        const int dx = (object.m_rawShorts[9] > 0) - (object.m_rawShorts[9] < 0);
+        const int dz = (object.m_rawShorts[11] > 0) - (object.m_rawShorts[11] < 0);
+        for (int remaining = object.m_rawShorts[17]; remaining > 0; --remaining, x += dx * 100, z += dz * 100)
+        {
+            const int column = x / 100 - 1;
+            const int row = 40 - z / 100;
+            if (!m_cellArray.IsInside(column, row))
+            {
+                GAME_ERROR(std::runtime_error("River flooding path is outside level geometry."));
+                break;
+            }
+            const auto index = row * m_cellArray.m_sizeX + column;
+            const byte original = m_cellArray.GetCell(column, row).m_floor;
+            const byte replacement = (original & 0xe0) | (object.m_rawBytes[52] & 31);
+            if (mutableFloorIndices[index] >= 0)
+            {
+                if (m_mutableFloors[mutableFloorIndices[index]].replacementFloor != replacement)
+                {
+                    GAME_ERROR(std::runtime_error("Overlapping river flooding paths require conflicting floor variants."));
+                    continue;
+                }
+            }
+            else if (original != replacement)
+            {
+                mutableFloorIndices[index] = static_cast<int>(m_mutableFloors.size());
+                m_mutableFloors.push_back({ column, row, original, replacement, nullptr, nullptr });
+            }
+        }
+    }
+
+    for (int y = 0; y < m_cellArray.m_sizeZ; y++)
+    {
+        for (int x = 0; x < m_cellArray.m_sizeX; x++)
         {
             int i = y * m_cellArray.m_sizeX + x;
             const GridCell& cell(m_cellArray.m_cell[i]);
@@ -852,6 +991,7 @@ void Level::CreateWallGeometry()
                 dc.m_material.m_transparencyType = TransparencyMode::Opaque;
                 dc.m_material.m_opacity = 1.f;
                 dc.m_material.m_textureSlot = (char)texIndex;
+                dc.m_material.m_textureSlotSource = TextureSlotSource::Level;
                 //dc.m_material.m_textureRepeat = true;
                 dc.m_firstIndex = firstIndex;
                 dc.m_primitiveCount = ((int)indices.size() - firstIndex) / 3;
@@ -863,38 +1003,64 @@ void Level::CreateWallGeometry()
                 {
                     dc.m_material.m_texture = m_levelInfo.GetLevelTexture(texIndex).get(); // prevent it from using the torchlight tex
                     //dc.m_material.m_texture = AssetManager::Instance().GetPlainWhiteTexture(); // REMOVE
-                    islandWalls.m_dcs.emplace_back(dc);
+                    if (mutableTiles[i]) { islandWalls.m_mutableWalls.push_back({ x, y, dc }); }
+                    else { islandWalls.m_dcs.emplace_back(dc); }
                 }
 
             } // add walls
 
             if (addFloor)
             {
-                int firstIndex = (int)indices.size();
-                int c = cell.m_floor;
-                if (c > 0 && c < 32 && c != 16)
+                const int floorIndex = mutableFloorIndices[i];
+                const auto addVariant = [&](byte c, bool replacement)
                 {
-                    int texIndex = c & 15;
-                    AddFloorOrCeiling(HeightLevel::Floor, islandWalls.m_vertexCache, islandWalls.m_conversion.m_vertices, indices, x, y, false);
-                    DrawCall dc;
-                    dc.m_material.m_transparencyType = TransparencyMode::Opaque;
-                    dc.m_material.m_opacity = 1.f;
-                    dc.m_material.m_textureSlot = (char)(texIndex);
-                    //dc.m_material.m_textureRepeat = true;
-                    dc.m_firstIndex = firstIndex;
-                    dc.m_primitiveCount = ((int)indices.size() - firstIndex) / 3;
-                    dc.m_material.m_useAlphaTest = false;
-                    dc.m_material.m_applyLighting = true;
-                    dc.m_material.ComputeHash();
-                    if (dc.m_primitiveCount > 0)
+                    if (c > 0 && c < 32 && c != 16)
                     {
-                        dc.m_material.m_texture = m_levelInfo.GetLevelTexture(texIndex).get(); // prevent it from using the torchlight tex
-                        islandWalls.m_dcs.emplace_back(dc);
+                        const int firstIndex = static_cast<int>(indices.size());
+                        const int texIndex = c & 15;
+                        AddFloorOrCeiling(HeightLevel::Floor, islandWalls.m_vertexCache,
+                            islandWalls.m_conversion.m_vertices, indices, x, y, false);
+                        DrawCall dc;
+                        dc.m_material.m_transparencyType = TransparencyMode::Opaque;
+                        dc.m_material.m_opacity = 1.f;
+                        dc.m_material.m_textureSlot = static_cast<char>(texIndex);
+                        dc.m_material.m_textureSlotSource = TextureSlotSource::Level;
+                        dc.m_firstIndex = firstIndex;
+                        dc.m_primitiveCount = (static_cast<int>(indices.size()) - firstIndex) / 3;
+                        dc.m_material.m_useAlphaTest = false;
+                        dc.m_material.m_applyLighting = true;
+                        dc.m_material.m_texture = m_levelInfo.GetLevelTexture(texIndex).get();
+                        dc.m_material.ComputeHash();
+                        if (dc.m_primitiveCount > 0)
+                        {
+                            if (floorIndex < 0) { islandWalls.m_dcs.push_back(dc); }
+                            else
+                            {
+                                islandWalls.m_mutableFloors.push_back(
+                                    { static_cast<std::size_t>(floorIndex), replacement, dc });
+                            }
+                        }
                     }
-                }
-                else
+                    else
+                    {
+                        // Controlled river variants retain one shared terrain anchor, not puddle-decal placement.
+                        auto inst = AddStaticCellObject(x, y, c, HeightLevel::Floor, floorIndex < 0);
+                        if (floorIndex >= 0)
+                        {
+                            if (c > 31 && !inst)
+                            {
+                                GAME_ERROR_AND_RETURN(std::runtime_error("River flooding requires a valid floor model variant."));
+                            }
+                            auto& floor = m_mutableFloors[floorIndex];
+                            (replacement ? floor.replacement : floor.original) = inst;
+                            if (inst) { inst->SetVisible(!replacement); }
+                        }
+                    }
+                };
+                addVariant(cell.m_floor, false);
+                if (floorIndex >= 0)
                 {
-                    AddStaticCellObject(x, y, cell.m_floor, HeightLevel::Floor);
+                    addVariant(m_mutableFloors[floorIndex].replacementFloor, true);
                 }
             } // add floor
             
@@ -910,6 +1076,7 @@ void Level::CreateWallGeometry()
                     dc.m_material.m_transparencyType = TransparencyMode::Opaque;
                     dc.m_material.m_opacity = 1.f;
                     dc.m_material.m_textureSlot = (char)(texIndex);
+                    dc.m_material.m_textureSlotSource = TextureSlotSource::Level;
                     //dc.m_material.m_textureRepeat = true;
                     dc.m_firstIndex = firstIndex;
                     dc.m_primitiveCount = ((int)indices.size() - firstIndex) / 3;
@@ -927,40 +1094,6 @@ void Level::CreateWallGeometry()
                     AddStaticCellObject(x, y, cell.m_ceiling, HeightLevel::Ceiling);
                 }
             } // add ceiling
-            if (addWater)
-            {
-                if (cell.IsWaterSurface())
-                {
-                    int slotIndex = (int)cell.m_waterSlot - (int)WaterSlotIndex::WaterSlot1; // 0..3
-                    assert(slotIndex >= 0 && slotIndex < 3);
-                    const LevelInfo::WaterSlot& waterSlot(m_levelInfo.m_raw.m_data.water[slotIndex]);
-                    if (waterSlot.reflectionType != WaterReflectionType::Disabled)
-                    {
-                        HeightLevel level = (HeightLevel)(slotIndex + (int)HeightLevel::WaterLevel1); // translate into height level
-                        int firstIndex = (int)indices.size();
-                        Color4 waterCol = { 255,255,255,0 };
-                        DrawCallMaterial::GetWaterTintColor(waterSlot.reflectionType, waterCol);
-                        AddFloorOrCeiling(level, islandWalls.m_vertexCache, islandWalls.m_conversion.m_vertices, indices, x, y, false, waterCol);
-                        DrawCall dc;
-                        dc.m_material.m_transparencyType = TransparencyMode::Water;
-                        dc.m_material.m_reflectionType = waterSlot.reflectionType;
-                        dc.m_material.m_mirrorHeight = m_cellArray.m_waterHeights[slotIndex];
-                        dc.m_material.m_opacity = 1.f;
-                        dc.m_material.m_textureSlot = -1;
-                        //dc.m_material.m_textureRepeat = true;
-                        dc.m_firstIndex = firstIndex;
-                        dc.m_primitiveCount = ((int)indices.size() - firstIndex) / 3;
-                        dc.m_material.m_useAlphaTest = false;
-                        dc.m_material.m_applyLighting = false;
-                        dc.m_material.ComputeHash();
-                        if (dc.m_primitiveCount > 0)
-                        {
-                            dc.m_material.m_texture = nullptr;
-                            islandWalls.m_dcs.emplace_back(dc);
-                        }
-                    }
-                }
-            } // add mirror
         }
     }
 
@@ -968,7 +1101,9 @@ void Level::CreateWallGeometry()
     // now convert
     for (int islandId = 0; islandId <= maxIslands; islandId++)
     {
-		if (perIslandConversion[islandId] == nullptr || perIslandConversion[islandId]->m_dcs.size() == 0)
+		if (perIslandConversion[islandId] == nullptr ||
+            (perIslandConversion[islandId]->m_dcs.empty() && perIslandConversion[islandId]->m_mutableWalls.empty() &&
+                perIslandConversion[islandId]->m_mutableFloors.empty()))
 		{
             continue;
 		}
@@ -978,8 +1113,48 @@ void Level::CreateWallGeometry()
         // turn everything into optimized mesh
         std::vector<DrawCall> newdcs;
         GeometryUtils::OptimizeDrawCalls(newdcs, islandWalls.m_conversion.m_sortedIndices, indices, islandWalls.m_dcs);
+        const auto staticDrawCallCount = newdcs.size();
+        for (const auto& wall : islandWalls.m_mutableWalls)
+        {
+            auto dc = wall.drawCall;
+            dc.m_firstIndex = static_cast<int>(islandWalls.m_conversion.m_sortedIndices.size());
+            const auto first = indices.begin() + wall.drawCall.m_firstIndex;
+            islandWalls.m_conversion.m_sortedIndices.insert(islandWalls.m_conversion.m_sortedIndices.end(),
+                first, first + wall.drawCall.m_primitiveCount * 3);
+            newdcs.push_back(dc);
+        }
+        const auto mutableFloorStart = newdcs.size();
+        for (const auto& floor : islandWalls.m_mutableFloors)
+        {
+            auto dc = floor.drawCall;
+            dc.m_firstIndex = static_cast<int>(islandWalls.m_conversion.m_sortedIndices.size());
+            const auto first = indices.begin() + floor.drawCall.m_firstIndex;
+            islandWalls.m_conversion.m_sortedIndices.insert(islandWalls.m_conversion.m_sortedIndices.end(),
+                first, first + floor.drawCall.m_primitiveCount * 3);
+            newdcs.push_back(dc);
+        }
         islandWalls.m_conversion.GeneratePerTriangleNormals(islandWalls.m_conversion.m_sortedIndices.data(), (int)islandWalls.m_conversion.m_sortedIndices.size(), 0);
-        //GeometryUtils::SmoothNormals(conversion, newdcs, 0);
+        std::vector<DrawCall> smoothSurfaces;
+        for (const auto& dc : newdcs)
+        {
+            const int end = dc.m_firstIndex + dc.m_primitiveCount * 3;
+            for (int i = dc.m_firstIndex; i < end; i += 3)
+            {
+                const auto vertex = islandWalls.m_conversion.m_sortedIndices[i];
+                // Group zero is generated wall geometry: retain its face normals at every angle.
+                if (islandWalls.m_conversion.m_vertices[vertex].NormalGroup == 0) { continue; }
+                if (smoothSurfaces.empty() ||
+                    smoothSurfaces.back().m_firstIndex + smoothSurfaces.back().m_primitiveCount * 3 != i)
+                {
+                    DrawCall surface;
+                    surface.m_firstIndex = i;
+                    smoothSurfaces.push_back(surface);
+                }
+                ++smoothSurfaces.back().m_primitiveCount;
+            }
+        }
+        GeometryUtils::SmoothNormals(islandWalls.m_conversion, smoothSurfaces, 0,
+            static_cast<int>(islandWalls.m_context.m_vertexPos.size()), {NormalGenerationMode::Smooth});
 
         m_wallGeometryRuntime = Renderer::Instance().CreateModelBuffers(islandWalls.m_conversion);
 
@@ -991,8 +1166,9 @@ void Level::CreateWallGeometry()
         }
 
         // one renderable instance per draw call for better visibility clipping:
-        for (const auto& dc : newdcs)
+        for (std::size_t drawCallIndex = 0; drawCallIndex < newdcs.size(); ++drawCallIndex)
         {
+            const auto& dc = newdcs[drawCallIndex];
             RenderablePtr r = std::make_shared<Renderable>();
             r->m_physicsShape = wallPhysics;
             wallPhysics = nullptr; // assign physics only to the first instance as it holds all draw calls
@@ -1009,8 +1185,21 @@ void Level::CreateWallGeometry()
             inst->UpdateGlobalBounds();
             BoundingVolume& bounds = inst->ModifyGlobalBounds();
             m_cellArray.GetTileAssignment(inst->GetTransform().GetTranslation(), bounds);
-            bounds.m_visibilityIsland = islandId;
+            inst->SetVisibilityIsland(static_cast<byte>(islandId));
             m_wallGeometry.push_back(inst);
+            if (drawCallIndex >= mutableFloorStart)
+            {
+                const auto& variant = islandWalls.m_mutableFloors[drawCallIndex - mutableFloorStart];
+                auto& floor = m_mutableFloors[variant.floorIndex];
+                (variant.replacement ? floor.replacement : floor.original) = inst;
+                inst->SetVisible(!variant.replacement);
+            }
+            else if (drawCallIndex >= staticDrawCallCount)
+            {
+                const auto& wall = islandWalls.m_mutableWalls[drawCallIndex - staticDrawCallCount];
+                m_mutableWalls.push_back({ wall.column, wall.row,
+                    m_cellArray.GetCell(wall.column, wall.row).m_wallTextures, inst });
+            }
 
             /*if (false) // visibility bounding boxes for wall geometry
             {
@@ -1024,8 +1213,239 @@ void Level::CreateWallGeometry()
             */
         }
     }
+    for (int island = 0; island <= maxIslands; ++island)
+    {
+        if (!perIslandConversion[island]) { continue; }
+        for (int slot = 0; slot < 4; ++slot)
+        {
+            const auto& definition = m_levelInfo.m_raw.m_data.water[slot];
+            if (definition.height == 0 || definition.reflectionType == WaterReflectionType::Disabled) { continue; }
+            const auto waterSlot = static_cast<WaterSlotIndex>(slot + 1);
+            auto geometry = CreateWaterGeometry(static_cast<byte>(island), waterSlot);
+            auto instance = std::make_shared<RenderableInstance>(
+                geometry.get(), static_cast<uint32_t>(GamePlay::VisibilityFilter::Walls));
+            instance->SetVisibilityIsland(static_cast<byte>(island));
+            instance->ComputeTransparencyMask();
+            instance->SetVisible(geometry->IsValid());
+            instance->UpdateGlobalBounds();
+            if (instance->GetVisible())
+            {
+                auto& bounds = instance->ModifyGlobalBounds();
+                m_cellArray.GetTileAssignment(instance->GetTransform().GetTranslation(), bounds);
+                instance->SetVisibilityIsland(static_cast<byte>(island));
+            }
+            m_wallGeometry.push_back(instance);
+            m_waterSurfaces.push_back({ static_cast<byte>(island), waterSlot,
+                m_cellArray.m_waterHeights[static_cast<int>(waterSlot) - 1], std::move(geometry), instance });
+        }
+    }
 }
 
+std::shared_ptr<Renderable> Level::CreateWaterGeometry(
+    byte island, WaterSlotIndex slot, const byte* surfaces, std::size_t rowStride)
+{
+    const int slotIndex = static_cast<int>(slot) - 1;
+    const auto& definition = m_levelInfo.m_raw.m_data.water[slotIndex];
+    auto geometry = std::make_shared<Renderable>();
+    IslandWallConversion water(this);
+    auto& conversion = water.m_conversion;
+    Color4 color{ 255,255,255,0 };
+    DrawCallMaterial::GetWaterTintColor(definition.reflectionType, color);
+    for (int row = 0; row < m_cellArray.m_sizeZ; ++row)
+    {
+        for (int column = 0; column < m_cellArray.m_sizeX; ++column)
+        {
+            const auto& cell = m_cellArray.GetCell(column, row);
+            const byte surface = surfaces ? surfaces[row * rowStride + column] : cell.m_walls;
+            if (cell.m_visibilityIsland != island || (surface & 31) != static_cast<int>(slot)) { continue; }
+            AddFloorOrCeiling(static_cast<HeightLevel>(slotIndex + static_cast<int>(HeightLevel::WaterLevel1)),
+                water.m_vertexCache, conversion.m_vertices, conversion.m_indices, column, row, false, color);
+        }
+    }
+    if (conversion.m_indices.empty()) { return geometry; }
+    conversion.m_sortedIndices = std::move(conversion.m_indices);
+    conversion.GeneratePerTriangleNormals(
+        conversion.m_sortedIndices.data(), static_cast<int>(conversion.m_sortedIndices.size()), 0);
+    DrawCall draw;
+    draw.m_firstIndex = 0;
+    draw.m_primitiveCount = static_cast<int>(conversion.m_sortedIndices.size() / 3);
+    draw.m_material.m_transparencyType = TransparencyMode::Water;
+    draw.m_material.m_reflectionType = definition.reflectionType;
+    draw.m_material.m_mirrorHeight = m_cellArray.m_waterHeights[slotIndex];
+    draw.m_material.m_opacity = 1.f;
+    draw.m_material.m_textureSlot = -1;
+    draw.m_material.m_texture = nullptr;
+    draw.m_material.m_useAlphaTest = false;
+    draw.m_material.m_applyLighting = false;
+    draw.m_material.ComputeHash();
+    geometry->m_drawCalls.push_back(draw);
+    geometry->m_runtime = Renderer::Instance().CreateModelBuffers(conversion);
+    GeometryUtils::ComputeBoundingVolume(geometry->m_localBounds, geometry->m_drawCalls,
+        conversion.m_vertices, water.m_context.m_vertexPos, conversion.m_sortedIndices);
+    TriangularShapeDesc physics;
+    conversion.GeneratePhysicsGeometry(geometry->m_drawCalls, physics);
+    geometry->m_physicsShape = PhysicsModule::Instance().CreateTriMesh(physics);
+    return geometry;
+}
+
+std::size_t Level::SynchronizeWallTiles(
+    const byte* tiles, std::size_t width, std::size_t height, std::size_t rowStride)
+{
+    if (!tiles || width != static_cast<std::size_t>(m_cellArray.m_sizeX) ||
+        height != static_cast<std::size_t>(m_cellArray.m_sizeZ) || rowStride < width)
+    {
+        throw std::invalid_argument("Wall synchronization requires matching level dimensions and tile storage.");
+    }
+    std::size_t changed = 0;
+    for (const auto& wall : m_mutableWalls)
+    {
+        const auto value = tiles[wall.row * rowStride + wall.column];
+        if (value != 0 && value != wall.originalWall)
+        {
+            throw std::runtime_error("Mutable wall synchronization supports removal or restoration, not replacement.");
+        }
+        const bool visible = value != 0;
+        if (wall.instance->GetVisible() != visible)
+        {
+            wall.instance->SetVisible(visible);
+            ++changed;
+        }
+        m_cellArray.GetCell(wall.column, wall.row).m_wallTextures = value;
+    }
+    return changed;
+}
+
+std::size_t Level::SynchronizeFloorTiles(
+    const byte* tiles, std::size_t width, std::size_t height, std::size_t rowStride)
+{
+    if (!tiles || width != static_cast<std::size_t>(m_cellArray.m_sizeX) ||
+        height != static_cast<std::size_t>(m_cellArray.m_sizeZ) || rowStride < width)
+    {
+        throw std::invalid_argument("Floor synchronization requires matching level dimensions and tile storage.");
+    }
+    std::size_t changed = 0;
+    for (const auto& floor : m_mutableFloors)
+    {
+        const byte value = tiles[floor.row * rowStride + floor.column];
+        if (value != floor.originalFloor && value != floor.replacementFloor)
+        {
+            throw std::runtime_error("River floor synchronization requires a prepared tile variant.");
+        }
+        auto& cell = m_cellArray.GetCell(floor.column, floor.row);
+        if (cell.m_floor == value) { continue; }
+        if (value > 31 && !(value == floor.originalFloor ? floor.original : floor.replacement))
+        {
+            GAME_ERROR(std::runtime_error("River floor model variant is unavailable; retaining the current tile."));
+            continue;
+        }
+        if (floor.original) { floor.original->SetVisible(value == floor.originalFloor); }
+        if (floor.replacement) { floor.replacement->SetVisible(value == floor.replacementFloor); }
+        cell.m_floor = value;
+        ++changed;
+    }
+    return changed;
+}
+
+
+void Level::SynchronizeWaterHeight(WaterSlotIndex slot, float height)
+{
+    const int index = static_cast<int>(slot) - 1;
+    if (index < 0 || index >= 4 || !std::isfinite(height))
+    {
+        throw std::invalid_argument("Water height synchronization requires a slot in 1..4 and a finite height.");
+    }
+    if (m_cellArray.m_waterHeights[index] == height) { return; }
+    m_cellArray.m_waterHeights[index] = height;
+    for (auto& water : m_waterSurfaces)
+    {
+        if (water.slot != slot) { continue; }
+        water.instance->SetTranslation(Vector(0, height - water.geometryHeight, 0));
+        water.instance->UpdateGlobalBounds();
+        if (water.instance->GetVisible())
+        {
+            auto& bounds = water.instance->ModifyGlobalBounds();
+            m_cellArray.GetTileAssignment(water.instance->GetTransform().GetTranslation(), bounds);
+            water.instance->SetVisibilityIsland(water.island);
+        }
+    }
+}
+
+std::size_t Level::SynchronizeSurfaceTiles(
+    const byte* tiles, std::size_t width, std::size_t height, std::size_t rowStride)
+{
+    if (!tiles || width != static_cast<std::size_t>(m_cellArray.m_sizeX) ||
+        height != static_cast<std::size_t>(m_cellArray.m_sizeZ) || rowStride < width)
+    {
+        throw std::invalid_argument("Surface synchronization requires matching level dimensions and tile storage.");
+    }
+    std::array<std::array<bool, 4>, 256> dirtyWater{};
+    for (int row = 0; row < m_cellArray.m_sizeZ; ++row)
+    {
+        for (int column = 0; column < m_cellArray.m_sizeX; ++column)
+        {
+            const auto& cell = m_cellArray.GetCell(column, row);
+            const auto before = cell.m_walls & 31;
+            const auto after = tiles[row * rowStride + column] & 31;
+            if (before != after)
+            {
+                if (before >= 1 && before <= 4) { dirtyWater[cell.m_visibilityIsland][before - 1] = true; }
+                if (after >= 1 && after <= 4) { dirtyWater[cell.m_visibilityIsland][after - 1] = true; }
+            }
+        }
+    }
+    std::vector<std::pair<WaterSurface*, std::shared_ptr<Renderable>>> replacements;
+    for (auto& water : m_waterSurfaces)
+    {
+        if (dirtyWater[water.island][static_cast<int>(water.slot) - 1])
+        {
+            replacements.emplace_back(&water, CreateWaterGeometry(water.island, water.slot, tiles, rowStride));
+        }
+    }
+    std::size_t changed = 0;
+    for (int row = 0; row < m_cellArray.m_sizeZ; ++row)
+    {
+        for (int column = 0; column < m_cellArray.m_sizeX; ++column)
+        {
+            auto& cell = m_cellArray.GetCell(column, row);
+            const byte surface = tiles[row * rowStride + column];
+            if (cell.m_walls == surface) { continue; }
+            m_lightmapDirty |= (cell.m_walls >> 5) != (surface >> 5);
+            cell.m_walls = surface;
+            const byte selector = surface & 31;
+            cell.m_waterSlot = selector >= 1 && selector <= 4 ?
+                static_cast<WaterSlotIndex>(selector) : WaterSlotIndex::None;
+            const byte brightness = static_cast<byte>((surface >> 5) * 155 / 7 + 100);
+            cell.m_brightness = { brightness, brightness, brightness, 0 };
+            ++changed;
+        }
+    }
+    if (changed)
+    {
+        for (const auto& floor : m_floorModels)
+        {
+            ApplyFloorSurface(*floor.instance, m_cellArray.GetCell(floor.column, floor.row).m_walls);
+        }
+        for (auto& replacement : replacements)
+        {
+            auto& water = *replacement.first;
+            water.instance->SetRenderable(replacement.second.get());
+            water.geometry = std::move(replacement.second);
+            water.geometryHeight = m_cellArray.m_waterHeights[static_cast<int>(water.slot) - 1];
+            water.instance->SetTranslation(Vector(0, 0, 0));
+            water.instance->ComputeTransparencyMask();
+            water.instance->SetVisible(water.geometry->IsValid());
+            water.instance->UpdateGlobalBounds();
+            if (water.instance->GetVisible())
+            {
+                auto& bounds = water.instance->ModifyGlobalBounds();
+                m_cellArray.GetTileAssignment(water.instance->GetTransform().GetTranslation(), bounds);
+                water.instance->SetVisibilityIsland(water.island);
+            }
+        }
+    }
+    if (m_lightmap && m_lightmapDirty) { CreateLightmap(); }
+    return changed;
+}
 
 bool Level::CreateObjectRenderInstance(Scene& scene, std::shared_ptr<LevelGameObject> go, RawGameObject& rawGO) const
 {
@@ -1033,6 +1453,10 @@ bool Level::CreateObjectRenderInstance(Scene& scene, std::shared_ptr<LevelGameOb
 	PhysicsWorld* physicsWorld = scene.GetPhysicsWorld();
 	go->m_rawGO = rawGO;
     GamePlay::PropertyAccessorBase prop(rawGO);
+    if (prop.IsRenderSuppressed())
+    {
+        return false;
+    }
     GamePlay::BehaviorType behavior = prop.GetBehaviorType();
     GamePlay::DisplayType display = prop.GetDisplayType();
     int modelId = prop.GetModelId();
@@ -1050,7 +1474,7 @@ bool Level::CreateObjectRenderInstance(Scene& scene, std::shared_ptr<LevelGameOb
         int animNr = prop.GetModelAnim();
         int frameNr = prop.GetModelFrame();
         Model* model = anim3d->GetModelSafe(animNr, frameNr);
-        if (model == nullptr || !model->IsValid())
+        if (model == nullptr || (!model->IsValid() && !(fireIntensity > 0.f && model->m_numPositions > 0)))
         {
             return false;
         }
@@ -1066,12 +1490,13 @@ bool Level::CreateObjectRenderInstance(Scene& scene, std::shared_ptr<LevelGameOb
 
 		int animNr2 = prop.GetModelAnim2();
 		int frameNr2 = prop.GetModelFrame2();
-        Model* model2 = anim3d->GetModelSafe(animNr, frameNr2);
+        Model* model2 = anim3d->GetModelSafe(animNr2, frameNr2);
         if (model2 != nullptr)
         {
             inst->m_blendWeight = prop.GetAnimBlendWeight();
         }
         inst->SetRenderable(model, model2);
+        inst->SetSourcePrimitiveCount(rawGO.m_rawBytes[2] == 255 ? (std::max)(0, static_cast<int>(rawGO.m_rawShorts[21])) : -1);
 
         // register renderable
         scene.AddRenderableInstance(go->m_renderInst);
@@ -1085,7 +1510,8 @@ bool Level::CreateObjectRenderInstance(Scene& scene, std::shared_ptr<LevelGameOb
         float scale = prop.GetScale();
         bool flipped = prop.FlipSpriteU();
 
-        if (display == GamePlay::DisplayType::SpriteTorchlight || display == GamePlay::DisplayType::SpriteTorchlightTransparent)
+        // Native sprite bank 6 is populated by TrackFireAnimation, even for ordinary sprite display modes.
+        if (modelId == 6)
         {
             textureSlot = prop.GetModelAnim() + 13; // it already subtracts 1, we need to add 12 to rawByte[1]
         }
@@ -1108,6 +1534,10 @@ bool Level::CreateObjectRenderInstance(Scene& scene, std::shared_ptr<LevelGameOb
         go->m_renderInst = inst;
         inst->SetTransform(prop.GetScaledTransform());
 		inst->m_materialOverride[0].SetOpacity(prop.GetSpriteTransparency());
+        if (behavior == GamePlay::BehaviorType::Ghost && prop.GetSpriteTransparency() == 0.f)
+        {
+            inst->SetVisible(false);
+        }
 
         // register renderable
         scene.AddRenderableInstance(go->m_renderInst);
@@ -1139,69 +1569,210 @@ bool Level::CreateObjectRenderInstance(Scene& scene, std::shared_ptr<LevelGameOb
 }
 
 
-void Level::ApplyRenderProperties(RenderableInstancePtr inst, RawGameObject& rawGO) const
+void Level::CorrectInitialObjectPlacement(RawGameObject& rawGO) const
+{
+    GamePlay::PropertyAccessorBase props(rawGO);
+    if (m_isSaveGame || !props.Isvalid() || props.GetModelId() <= 30 || rawGO.m_rawBytes[4] == 20) { return; }
+    const auto behavior = props.GetBehaviorType();
+    const auto collision = props.GetCollisionType();
+    const bool key = collision == GamePlay::CollisionType::Key && behavior == GamePlay::BehaviorType::None;
+    const bool map = collision == GamePlay::CollisionType::PictureMap && behavior == GamePlay::BehaviorType::None;
+    const bool puddle = collision == GamePlay::CollisionType::BurnableOilPuddle ||
+        collision == GamePlay::CollisionType::ActivateSpiders || behavior == GamePlay::BehaviorType::BurnableOilPuddle;
+    const bool staticDecoration = collision == GamePlay::CollisionType::None && behavior == GamePlay::BehaviorType::None;
+    if (!key && !map && !puddle && behavior != GamePlay::BehaviorType::None) { return; }
+
+    const auto position = props.GetPosition();
+    const float floor = GetHeightAtPos(position);
+    const auto placeOnFloor = [&](int clearance)
+    {
+        // Model bounds include oversized animation extents; ground placement uses only the object's origin.
+        const auto height = std::lround(floor / DespToFloat) + clearance;
+        if (height < std::numeric_limits<int16_t>::min() || height > std::numeric_limits<int16_t>::max())
+        {
+            GAME_ERROR_AND_RETURN(std::out_of_range("Initial floor placement exceeds native coordinate range."));
+        }
+        rawGO.m_rawShorts[7] = static_cast<int16_t>(height);
+    };
+    if (key)
+    {
+        auto authoredHeight = rawGO.m_rawShorts[7];
+        if (m_levelInfo.m_levelIndex == 35 && rawGO.m_objectNumber == 78)
+        {
+            // The bookshelf key (native slot 80) needs one unit above its authored -154.
+            authoredHeight = (std::max)(authoredHeight, int16_t{-153});
+        }
+        placeOnFloor(4);
+        rawGO.m_rawShorts[7] = (std::max)(authoredHeight, rawGO.m_rawShorts[7]);
+        return;
+    }
+    if (puddle)
+    {
+        placeOnFloor(2);
+        return;
+    }
+
+    auto instance = std::make_shared<RenderableInstance>();
+    ApplyRenderProperties(instance, rawGO);
+    if (!instance->IsValid()) { return; }
+    // Mirror-receiver materials identify reflective puddles even when their native behavior/collision is absent.
+    if (!map && instance->HasWaterMaterials())
+    {
+        placeOnFloor(2);
+        return;
+    }
+    if (!instance->GetGlobalBounds().IsValid()) { return; }
+    const auto& box = instance->GetGlobalBounds().m_box;
+    const float margin = 2.f * DespToFloat;
+    const auto move = [](int16_t& coordinate, float offset)
+    {
+        const float units = offset / DespToFloat;
+        const int delta = static_cast<int>(units >= 0.f ? std::ceil(units) : std::floor(units));
+        const int adjusted = coordinate + delta;
+        if (adjusted < std::numeric_limits<int16_t>::min() || adjusted > std::numeric_limits<int16_t>::max())
+        {
+            GAME_ERROR_AND_RETURN(std::out_of_range("Initial object clearance exceeds native coordinate range."));
+        }
+        coordinate = static_cast<int16_t>(adjusted);
+    };
+
+    // Flat, floor-level decoration includes nonflammable polygonal puddles; never lift water tiles or sprites.
+    const bool floorOverlay = staticDecoration && box.m_max.GetY() - box.m_min.GetY() <= margin &&
+        std::abs(position.GetY() - floor) <= 8.f * DespToFloat;
+    if (floorOverlay)
+    {
+        placeOnFloor(2);
+        return;
+    }
+    if (!map) { return; }
+
+    bool foundWall = false, wallAlongX = false;
+    float wallPlane = 0.f, nearest = std::numeric_limits<float>::max();
+    int wallSide = 0;
+    const auto considerWall = [&](bool alongX, float plane, float start, float end, int ownerSide)
+    {
+        const float min = alongX ? box.m_min.GetZ() : box.m_min.GetX();
+        const float max = alongX ? box.m_max.GetZ() : box.m_max.GetX();
+        if (max < start || min > end) { return; }
+        const float signedDistance = (alongX ? position.GetX() : position.GetZ()) - plane;
+        const float distance = std::abs(signedDistance);
+        if (distance >= nearest || distance > 20.f * DespToFloat) { return; }
+        foundWall = true;
+        nearest = distance;
+        wallAlongX = alongX;
+        wallPlane = plane;
+        wallSide = signedDistance < 0.f ? -1 : signedDistance > 0.f ? 1 : ownerSide;
+    };
+    for (int z = m_cellArray.GetCellY(box.m_min.GetZ() - margin); z <= m_cellArray.GetCellY(box.m_max.GetZ() + margin); ++z)
+    {
+        for (int x = m_cellArray.GetCellX(box.m_min.GetX() - margin); x <= m_cellArray.GetCellX(box.m_max.GetX() + margin); ++x)
+        {
+            const auto* cell = m_cellArray.GetCellOrNull(x, z);
+            if (!cell || (cell->m_wallTextures & 15) == 0) { continue; }
+            const int wall = cell->m_wallTextures >> 5;
+            const float x0 = m_cellArray.GridPosX(x), x1 = m_cellArray.GridPosX(x + 1);
+            const float z0 = m_cellArray.GridPosY(z), z1 = m_cellArray.GridPosY(z + 1);
+            if (wall == 0 || wall == 5 || wall == 6) { considerWall(true, x0, z0, z1, 1); }
+            if (wall == 2 || wall == 5 || wall == 6) { considerWall(true, x1, z0, z1, -1); }
+            if (wall == 1 || wall == 4 || wall == 6) { considerWall(false, z0, x0, x1, 1); }
+            if (wall == 3 || wall == 4 || wall == 6) { considerWall(false, z1, x0, x1, -1); }
+        }
+    }
+    if (foundWall)
+    {
+        const float edge = wallAlongX ?
+            (wallSide < 0 ? box.m_max.GetX() : box.m_min.GetX()) :
+            (wallSide < 0 ? box.m_max.GetZ() : box.m_min.GetZ());
+        const float offset = wallPlane + wallSide * margin - edge;
+        if (offset * wallSide > 0.f) { move(rawGO.m_rawShorts[wallAlongX ? 6 : 8], offset); }
+    }
+}
+
+void Level::ApplyRenderProperties(RenderableInstancePtr inst, RawGameObject& rawGO, Texture* spriteOverride) const
 {
     inst->SetVisible(false);
 	GamePlay::PropertyAccessorBase prop(rawGO);
 	GamePlay::DisplayType display = prop.GetDisplayType();
 	int modelId = prop.GetModelId();
     const Renderable* oldRenderable = inst->GetRenderable();
-    inst->SetRenderable(nullptr, nullptr);
+    inst->m_renderOrder = display == GamePlay::DisplayType::SpriteScissorRect ?
+        RenderOrder::Scissored : RenderOrder::Normal;
+    if (prop.IsRenderSuppressed())
+    {
+        inst->SetRenderable(nullptr, nullptr);
+        return;
+    }
     bool assignLevelTextures = true;
 
 	// model & animation:
-    if (GamePlay::IsVectorDisplayType(display, inst->m_tintColor, inst->m_fireIntensity))
+    const bool vectorModel = GamePlay::IsVectorDisplayType(display, inst->m_tintColor, inst->m_fireIntensity);
+    if (vectorModel)
     {
         auto anim3d = m_levelInfo.GetModelAnim(modelId - 30);
         if (anim3d == nullptr)
         {
+            inst->SetRenderable(nullptr, nullptr);
             return;
         }
 		int animNr = prop.GetModelAnim();
 		int frameNr = prop.GetModelFrame();
 
 		Model* model = anim3d->GetModelSafe(animNr, frameNr);
-		if (model == nullptr || !model->IsValid())
+		if (model == nullptr || (!model->IsValid() && !(inst->m_fireIntensity > 0.f && model->m_numPositions > 0)))
 		{
+            inst->SetRenderable(nullptr, nullptr);
 			return;
 		}
 
 		int animNr2 = prop.GetModelAnim2();
 		int frameNr2 = prop.GetModelFrame2();
-        Model* model2 = anim3d->GetModelSafe(animNr, frameNr2);
+        Model* model2 = anim3d->GetModelSafe(animNr2, frameNr2);
         if (model2 != nullptr)
         {
             inst->m_blendWeight = prop.GetAnimBlendWeight();
         }
+        if (oldRenderable != model)
+        {
+            inst->m_materialOverride.clear();
+        }
         inst->SetRenderable(model, model2);
 
-		assert(model->m_drawCalls.size() > 0 && model->m_drawCalls.size() < 16);
+		assert(model->m_drawCalls.size() < 16);
 		inst->m_uniformScale = 1.f; // not scalable  rawGO.GetScale();
-        inst->SetTransformAndUpdate(prop.GetTransform());
+        auto transform = prop.GetTransform();
+        if (prop.GetBehaviorType() == GamePlay::BehaviorType::ExtinguishLava)
+        {
+            const Vector pos = transform.GetTranslation();
+            // Keep the morphing flood surface two DOS units above the floor to avoid riverbed z-fighting.
+            transform.SetTranslation(Vector(pos.GetX(), m_cellArray.GetHeightAtPos(pos) + 2.f * DespToFloat, pos.GetZ()));
+        }
+        inst->SetTransformAndUpdate(transform);
         inst->SetVisible(true);
 	}
     else if (GamePlay::IsSpriteDisplayType(display))
     {
         char textureSlot = -1;
-        Texture* spriteTex = nullptr;
+        Texture* spriteTex = spriteOverride;
         float scale = prop.GetScale();
         bool flipped = prop.FlipSpriteU();
 
-        if (display == GamePlay::DisplayType::SpriteTorchlight || display == GamePlay::DisplayType::SpriteTorchlightTransparent)
+        if (spriteOverride == nullptr && modelId == 6)
         {
             textureSlot = prop.GetModelAnim() + 13; // it already subtracts 1, we need to add 12 to rawByte[1]
         }
-        else
+        else if (spriteOverride == nullptr)
         {
             auto texAnim = m_levelInfo.GetTextureAnim(modelId);
             if (texAnim == nullptr)
             {
+                inst->SetRenderable(nullptr, nullptr);
                 return;
             }
             int anim = prop.GetModelAnim();
             int frame = prop.GetModelFrame();
             if (!texAnim->IsValidFrame(anim, frame))
             {
+                inst->SetRenderable(nullptr, nullptr);
                 return;
             }
             const bool isDepthSprite = display == GamePlay::DisplayType::DepthSprite;
@@ -1213,14 +1784,20 @@ void Level::ApplyRenderProperties(RenderableInstancePtr inst, RawGameObject& raw
         inst->SetRenderable(inst2->GetRenderable(), inst2->GetBlendTargetRenderable());
         inst->m_uniformScale = inst2->m_uniformScale;
         inst->SetTransformAndUpdate(prop.GetScaledTransform());
-        assignLevelTextures = inst->m_materialOverride[0].m_texture == nullptr;
+        assignLevelTextures = false;
         inst->SetVisible(true);
 		inst->m_tintColor = inst2->m_tintColor;
 		inst->m_fireIntensity = inst2->m_fireIntensity;
         inst->m_materialOverride[0].SetOpacity(prop.GetSpriteTransparency());
+        if (prop.GetBehaviorType() == GamePlay::BehaviorType::Ghost && prop.GetSpriteTransparency() == 0.f)
+        {
+            inst->SetVisible(false);
+        }
 
         // TODO: Sprites are still not visible!
     }
+
+    else { inst->SetRenderable(nullptr, nullptr); }
 
     if (inst->GetRenderable() == nullptr)
     {
@@ -1234,10 +1811,14 @@ void Level::ApplyRenderProperties(RenderableInstancePtr inst, RawGameObject& raw
         { 
             m_levelInfo.AssignLevelTextures(*inst);
         }
+    }
+    if (!assignLevelTextures || oldRenderable != inst->GetRenderable())
+    {
         inst->ComputeTransparencyMask();
     }
     // TODO: fire animations...
-
+    inst->SetSourcePrimitiveCount(vectorModel && rawGO.m_rawBytes[2] == 255 ?
+        (std::max)(0, static_cast<int>(rawGO.m_rawShorts[21])) : -1);
 }
 
 RenderableInstancePtr Level::CreatePlayerObject()
@@ -1250,8 +1831,13 @@ RenderableInstancePtr Level::CreatePlayerObject()
 }
 
 
-FUTURE(void) Level::PopulateScene(Scene& scene, bool createGameObjects, bool addMapIcons)
+FUTURE(std::shared_ptr<PlayerLight>) Level::PopulateScene(Scene& scene, bool createGameObjects, bool addMapIcons,
+    ObjectPresentationCallback objectPresentation)
 {
+    if (createGameObjects && !objectPresentation)
+    {
+        throw std::invalid_argument("Level object conversion requires a slot-owned presentation callback.");
+    }
     AssetManager& assets = AssetManager::Instance();
 
     const bool addStaticGeometry = true;
@@ -1299,7 +1885,7 @@ FUTURE(void) Level::PopulateScene(Scene& scene, bool createGameObjects, bool add
 	scene.SetClearColor(clearColF);
 
     // player light:
-    std::shared_ptr<LightSource> playerLight = std::make_shared<PlayerLight>(&scene);
+    auto playerLight = std::make_shared<PlayerLight>(&scene);
     scene.AddLightSource(playerLight);
 
     // lightmap:
@@ -1329,10 +1915,12 @@ FUTURE(void) Level::PopulateScene(Scene& scene, bool createGameObjects, bool add
     if (addGameObjects)
     {
         // turn raw game objects into renderable game objects
-        for (RawGameObject& rawGO : m_rawGameObject)
+        for (const RawGameObject& original : m_rawGameObject)
         {
+            auto rawGO = original;
+            CorrectInitialObjectPlacement(rawGO);
             GamePlay::PropertyAccessorBase props(rawGO);
-            if (!props.Isvalid())
+            if (!props.Isvalid() || props.IsRenderSuppressed())
                 continue;
 
             GamePlay::BehaviorType behavior = props.GetBehaviorType();
@@ -1448,6 +2036,7 @@ FUTURE(void) Level::PopulateScene(Scene& scene, bool createGameObjects, bool add
                 }
             }
             CO_AWAIT GamePlay::CreateObjectBehavior(scene, *go, rawGO);
+            if (objectPresentation) { objectPresentation(rawGO.m_objectNumber + 2, rawGO, go->m_renderInst.get()); }
             scene.AddGameObject(go);
         }
 
@@ -1455,6 +2044,7 @@ FUTURE(void) Level::PopulateScene(Scene& scene, bool createGameObjects, bool add
     }
 
     scene.SetInitialPosition(m_playerStartPos);
+    CO_RETURN playerLight;
 }
 
 
@@ -1533,97 +2123,41 @@ FUTURE(void) Level::SaveGameAnalysis()
 }
 
 
-FUTURE(void) Level::ReadSaveGame(const byte* rawData, int dataSize, const std::vector<LevelInfo>& infos)
+FUTURE(void) Level::LoadSaveGameData(const byte* rawData, int dataSize)
 {
-//    ComputeChecksum(rawData, dataSize);
-
-    const int fixedNameLen = 15;
-    char buf[256];
-    memcpy(buf, rawData, fixedNameLen);
-    buf[buf[0] + 1] = 0;
-    std::string sg = &buf[1];
-
-    // level index is at pos 1e:
-    // part 1 : 30...
-    // part 2 : 0...
-    byte levelCount = rawData[23]; // number of levels in this game part
-    byte levelOrder[256];
-    memcpy(levelOrder, &rawData[24], levelCount); // sequence of levels in this part of the game
-
-    byte levelIndex = rawData[0xce]; // wrong for "invisible fire level"
-    if (levelIndex == 0)
-        levelIndex = 10; // just hack
-    //assert(levelIndex < levelCount);
-    //int levelFile = LevelToLevelFile[levelIndex];
-    //assert(levelIndex < LevelCount);
-    int levelFile = levelIndex; //  levelOrder[levelIndex];
-
-
-    // read level data:
-    m_cellArray.m_sizeX = 50;
-    m_cellArray.m_sizeZ = 40;
-    int dataLayerSize = m_cellArray.m_sizeX * m_cellArray.m_sizeZ;
-
-    int levelInfoStartsAt = 103;
-    int objPosDataStartsAt = 299; //  0x12b;  // player pos is before that (0xf5), not counting here. object positions end at 0x26b7
-	int fogTableEntryAt = 10163; // the fog type(and others ? ) is not used from the LevelInfoRaw structure when loaded from savegame. Possibly savegame makes a dump of some runtime structures. At least it seems to be always at this position.
-    int levelDataStartsAt = 10164;
-    int dataLayerCount = 7;
-    int collisionFieldStartsAt = 10164 + dataLayerCount * dataLayerSize;// 24164; // ?
-    int playerHealthPos = 0x26F3; // 2 identical words, normalized to 0..360
-
-    // level info (is inside file)
-    m_levelInfo.Parse(levelFile, &rawData[levelInfoStartsAt]);
+    constexpr int geometry = 10164, map = geometry + 14000;
+    if (!rawData || dataSize < map + 10 || dataSize > map + 40009)
+    {
+        throw std::runtime_error("Invalid SPL size for renderer loading.");
+    }
+    const auto word = [rawData](int offset)
+    {
+        return static_cast<unsigned int>(rawData[offset] | (rawData[offset + 1] << 8));
+    };
+    const auto ordinal = word(227);
+    const auto width = word(map) + 1, height = word(map + 2) + 1;
+    if (rawData[0] > 20 || rawData[23] == 0 || rawData[23] > 62 ||
+        ordinal == 0 || ordinal > rawData[23] || word(243) != 165 ||
+        width > 200 || height > 200 || dataSize != map + 4 + width * height + 5)
+    {
+        throw std::runtime_error("Invalid SPL header or collision map for renderer loading.");
+    }
+    std::uint32_t checksum = 0;
+    for (int i = 0; i < dataSize - 4; ++i) { checksum += rawData[i]; }
+    if (checksum != (word(dataSize - 4) | (word(dataSize - 2) << 16)))
+    {
+        throw std::runtime_error("SPL checksum mismatch.");
+    }
+    const int levelFile = rawData[23 + ordinal];
+    if (levelFile == 0 || levelFile == 96) { throw std::runtime_error("Invalid saved level index."); }
+    m_isSaveGame = true;
+    m_levelInfo.Parse(levelFile, rawData + 103);
     InitLevelInfo(m_levelInfo);
-
-    {
-        // pre-load level data. Needs to be done first, so level textures are available
-        CO_AWAIT m_levelInfo.PreloadData();
-    }
-
-    Vector playerPos;
-
-    // TEST:
-    //levelDataStartsAt -= (m_sizeX * m_sizeY);
-    //dataLayerCount++;
-
-    // objects:
-    {
-        int objCount = 165; // there is always player pos
-        RawGameObject playerO;
-        memcpy(playerO.m_rawBytes, &rawData[objPosDataStartsAt - 54], 54);
-        GamePlay::PropertyAccessorBase props(playerO);
-        playerPos = props.GetPosition();
-        ReadGameObjects(&rawData[objPosDataStartsAt], objCount * 54);
-
-        // #165 + #166 : left and right hand inventory item
-        // #167 - #178 : 12 inventory items -> 9911
-        
-        { // DEBUG logging
-            std::vector<const RawGameObject*> listOfGO;
-            for (const RawGameObject& go : m_rawGameObject)
-                listOfGO.push_back(&go);
-            std::wstring s =  GamePlay::LogRawGameObjects(listOfGO.data(), (int)listOfGO.size());
-            listOfGO.clear();
-        }
-    }
-
-    // level
-    {
-        ReadLevelData(&rawData[levelDataStartsAt], m_cellArray.m_sizeX * m_cellArray.m_sizeZ * dataLayerCount, false);
-    }
-
-    // collision:
-    {
-        ReadCollisionMap(&rawData[collisionFieldStartsAt], dataSize - collisionFieldStartsAt);
-    }
-
-    // player health
-    uint16_t playerHealth1 = *((uint16_t*)&rawData[playerHealthPos]);
-    uint16_t playerHealth2 = *((uint16_t*)&rawData[playerHealthPos + 2]);
-
-    m_playerStartPos = playerPos; // got overwritten by ReadLevelData
-
-    ComputeChecksum(rawData, dataSize);
-
+    CO_AWAIT m_levelInfo.PreloadData();
+    ReadGameObjects(rawData + 299, 163 * 54);
+    ReadLevelData(rawData + geometry, 14000, false);
+    ReadCollisionMap(rawData + map, static_cast<int>(4 + width * height));
+    RawGameObject player{};
+    memcpy(player.m_rawBytes, rawData + 245, 54);
+    m_playerStartPos = GamePlay::PropertyAccessorBase(player).GetPosition();
 }

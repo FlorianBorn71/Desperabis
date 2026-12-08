@@ -164,10 +164,11 @@ struct ModelVertex
     uint16_t PositionIndex;
     uint16_t SecondPosition;
 	uint16_t StretchMode;
-    uint16_t Padding;
+    uint16_t NormalGroup = 0;
 
     Vector2 TexCoord;
     Vector2 StretchParams;
+    float SortingDepthOffset = 0.f;
 #ifdef ENABLE_ADVANCED_RENDERING
     Vector3 Normal;
 #endif
@@ -197,20 +198,33 @@ enum class TriangleBlendType : uint8_t
     Reflection = 3
 };
 
+enum class TextureLightingMode : uint8_t
+{
+    VertexLighting = 0,
+    Fullbright = 1,
+    Dark = 2,
+    SpatialLighting = 3
+};
+
 struct ModelPolygon
 {
-    uint8_t something1;
+    uint8_t typeAndSortingPriority;
     uint8_t something2;
     uint8_t i0, i1, i2, i3;
 
     PolygonType GetPolyType() const
     {
-        return (PolygonType)(something1 & 15);
+        return (PolygonType)(typeAndSortingPriority & 15);
     }
 
     uint8_t GetTextureIndex() const
     {
         return (uint8_t)(something2 & 15);
+    }
+
+    TextureLightingMode GetTextureLightingMode() const
+    {
+        return static_cast<TextureLightingMode>((something2 >> 5) & 3);
     }
 
     uint8_t GetSolidColorIndex() const
@@ -236,10 +250,9 @@ struct ModelPolygon
         return (something2 & 127) > 32; 
     }
 
-    // ?
-    int BrightnessModifier() const 
+    uint8_t GetSortingPriority() const
     {
-        return (int)something1 >> 4; // 0..15
+        return typeAndSortingPriority >> 4;
     }
 
     // cannot find any of these
@@ -250,6 +263,21 @@ struct ModelPolygon
 
 };
 
+
+enum class NormalGenerationMode
+{
+    CreaseAngle,
+    Smooth,
+    Flat,
+    ConnectedMaterial,
+    SlopedFaces
+};
+
+struct NormalGenerationSettings
+{
+    NormalGenerationMode mode = NormalGenerationMode::SlopedFaces;
+    float creaseAngleDegrees = 60.f;
+};
 
 struct ModelLoadingContext
 {
@@ -267,7 +295,7 @@ struct ModelConversionContext
     }
     void AddToBounds(const VertexPosition& pos, float rad);
     void GeneratePolygonNormals(const uint16_t* firstIndex, int numIndices, int positionIndexOfs);
-    void GeneratePerTriangleNormals(const uint16_t* firstIndex, int numIndices, int positionIndexOfs);
+    void GeneratePerTriangleNormals(uint16_t* firstIndex, int numIndices, int positionIndexOfs);
     void GenerateBoundingVolume(BoundingVolume& vol) const;
     void GeneratePhysicsGeometry(const std::vector<DrawCall>& drawCalls, TriangularShapeDesc& out_desc);
 
@@ -293,7 +321,8 @@ namespace GeometryUtils
 	void ConvertPolygons(class Model& model, ModelConversionContext& context, std::vector<DrawCall>& drawcalls);
 	void AddModelReferences(class Model& model, ModelConversionContext& context);
     void OptimizeDrawCalls(std::vector<DrawCall>& newDrawCalls, std::vector<uint16_t>& newIndices, const std::vector<uint16_t>& indices, const std::vector<DrawCall>& drawCalls);
-    void SmoothNormals(ModelConversionContext& context, const std::vector<DrawCall>& drawCalls, int vertexOfs);
+    void SmoothNormals(ModelConversionContext& context, const std::vector<DrawCall>& drawCalls,
+        int positionOfs, int positionCount, const NormalGenerationSettings& settings = {}, int referencePositionOfs = -1);
 
     std::shared_ptr<Renderable> CreateSpriteMesh(bool flipU);
     // screen aligned (camera facing) quad, e.g. to highlight items in a top down view

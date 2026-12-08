@@ -72,6 +72,13 @@ enum class TransparencyModeMask : uint16_t
 DECLARE_ENUM_FLAGS(TransparencyModeMask);
 
 
+// Model/sprite slots and flat level texture slots are separate namespaces.
+enum class TextureSlotSource : uint8_t
+{
+    Model,
+    Level
+};
+
 struct DrawCallMaterial
 {
     void ComputeHash();
@@ -82,9 +89,13 @@ struct DrawCallMaterial
     WaterReflectionType m_reflectionType = WaterReflectionType::Disabled;
     bool m_useAlphaTest = true;
     bool m_applyLighting = true;
+    bool m_distortedSphere = false;
     //bool m_textureRepeat = true;
     char m_textureSlot = -1;
+    TextureSlotSource m_textureSlotSource = TextureSlotSource::Model;
     float m_opacity = 1.0f;
+    float m_depthOffset = 0.f;
+    int m_primitiveCountOverride = -1; // GPU triangles; negative means the complete draw call.
     float m_mirrorHeight = 0.f; // for mirror objects
     Texture* m_texture = nullptr;
 
@@ -95,8 +106,10 @@ struct DrawCall
 {
     int m_firstIndex = 0, m_primitiveCount = 0;
     DrawCallMaterial m_material;
+    // One one-based authored primitive index per GPU triangle, in draw order.
+    std::vector<uint16_t> m_sourcePrimitiveEnds;
 
+    int GetPrimitiveCountForPrefix(int sourcePrimitiveCount) const;
     bool IsBatchableWith(const DrawCall& other) const;
     uint64_t ComputeBatchingKey() const;
 };
-

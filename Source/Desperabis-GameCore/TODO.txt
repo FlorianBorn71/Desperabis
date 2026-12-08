@@ -1,0 +1,10 @@
+bugs P0:
+
+bugs P1:
+- ground tile with puddle seems lifted
+
+Missing features:
+
+Improvements:
+- look through ceiling when sliding down in cathedral
+
