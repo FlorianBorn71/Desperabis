@@ -31,11 +31,11 @@
   <ImportGroup Label="PropertySheets">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
-  <PropertyGroup Condition="'$(Configuration)'=='Release'">
-    <OutDir>$(ProjectDir)..\..\..\Bin\</OutDir>
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)..\..\..\_build\DX11\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(OutDir)obj\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)'=='Debug'">
-    <OutDir>$(ProjectDir)..\..\..\Bin\$(Configuration)\</OutDir>
     <TargetName>$(ProjectName)D</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup>
@@ -76,6 +76,7 @@
     <ClInclude Include="pch.h" />
     <ClInclude Include="AudioPlayer.h" />
     <ClInclude Include="ApplicationUi.h" />
+    <ClInclude Include="ApplicationPaths.h" />
     <ClInclude Include="LightningPresentation.h" />
   </ItemGroup>
   <ItemGroup>

@@ -149,8 +149,33 @@ and releases per-flash model buffers. The glow texture is reused. WARP tests che
 rendered bolt pixels, real distant-versus-foreground illumination, large-bolt
 chunking, multiple flashes and cleanup.
 
-Both standalone project and solution builds write to the repository's `Bin` folder:
-Release uses `Bin`, and Debug uses `Bin\Debug`.
+## Building and publishing
+
+Normal standalone project and solution builds write the game to the ignored
+`_build\DX11\x64\Debug` or `_build\DX11\x64\Release` directory at the repository
+root. Intermediate game files live in its `obj` subfolder. Normal builds do
+not modify the published game in `Bin`.
+
+To deliberately publish a playable version, run from PowerShell:
+
+```powershell
+.\PublishGame.ps1
+```
+
+The root script locates Visual Studio's C++ MSBuild installation, builds the
+Release game and existing presentation/audio tests, then runs both test suites.
+Only after success does it copy `Desperabis-Game-DX11.exe` and the installed
+x64 Visual C++ CRT redistributable DLLs into `Bin`. Game assets and shaders are
+already embedded. Publishing requires the original sample fixtures for audio
+tests and WARP/D3D11 support for presentation tests. No Retail configuration or
+automatic post-build deployment is used.
+
+The published EXE can be explicitly added to Git; runtime DLLs are ignored
+and recreated by publishing (or supplied by the Visual C++ Redistributable on
+another machine). The script never stages files or commits anything.
+`Bin\SaveGames` and `Bin\settings.json` are local-only and never published or
+removed. Development builds share these existing files; portable published
+copies use `SaveGames` and `settings.json` alongside their EXE.
 
 ## Settings and keyboard layout
 
@@ -185,8 +210,9 @@ straight ahead, Space for attack, Enter for interaction, and H for swapping
 hand slots. Left mouse also attacks. The fixed UI keys remain available
 regardless of gameplay bindings. Debug F/N shortcuts yield to assigned keys.
 
-`settings.json` lives directly beside the executable, separately for Debug
-and Release. Version 1 stores a resolution index (0..2), fullscreen flag,
+`settings.json` lives in the user-data directory described above, shared by
+development Debug/Release and the repository's published game.
+Version 1 stores a resolution index (0..2), fullscreen flag,
 independent volume percentages (0..100), and all fourteen action-key IDs.
 Key IDs match Win32 virtual keys, including distinct left/right modifiers.
 Missing files use defaults; malformed, out-of-range, duplicate or reserved

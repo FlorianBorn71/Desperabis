@@ -9,9 +9,11 @@
 **/x64/
 **/.vs/
 
-# Build output of Desperabis-Game-DX11
-Bin/Desperabis-Game-DX11.exe
+# Local build output and game data (Bin's published EXE is tracked deliberately)
+/_build/
+/Bin/SaveGames/
 /Bin/settings.json
+/Bin/*.dll
 /Source/NewRenderer/bin/
 
 # Packing tool

@@ -1,6 +1,7 @@
 #include "pch.h"
 #include <StringResources.h>
 #include "ApplicationUi.h"
+#include "ApplicationPaths.h"
 #include "LightningPresentation.h"
 #include "BookScene.h"
 
@@ -38,6 +39,21 @@ namespace
     void CheckHr(HRESULT result)
     {
         if (FAILED(result)) { throw std::runtime_error("D3D11 test setup failed: " + std::to_string(result)); }
+    }
+
+    void CheckUserDataDirectory()
+    {
+        const std::filesystem::path root = LR"(C:\Checkout with spaces\Desperabis)";
+        for (const auto* configuration : {L"Debug", L"Release"})
+        {
+            Check(ApplicationPaths::UserDataDirectory(root / L"_build" / L"DX11" / L"x64" /
+                configuration / L"game.exe") == root / L"Bin",
+                "Both development configurations must retain the existing Bin saves and settings.");
+        }
+        Check(ApplicationPaths::UserDataDirectory(root / L"Bin" / L"game.exe") == root / L"Bin" &&
+            ApplicationPaths::UserDataDirectory(root / L"Bin" / L"Debug" / L"game.exe") == root / L"Bin" &&
+            ApplicationPaths::UserDataDirectory(LR"(D:\Portable game\game.exe)") == LR"(D:\Portable game)",
+            "Published, legacy Debug and portable games must keep user data with their deployment.");
     }
 
     template<typename Exception, typename Action>
@@ -11381,6 +11397,7 @@ int main(int argc, char* argv[])
         Target initial(device.Get(), 360, 240);
         FileManagerBuiltIn files;
         NullPhysicsModule physics;
+        CheckUserDataDirectory();
         files.Initialize();
         const auto strings = FORCE_GET(files.ReadDataFuture(files.FilenameToNative(L"Strings.json")));
         Check(!strings.empty(), "The multilingual catalog must be included in the built-in assets.");

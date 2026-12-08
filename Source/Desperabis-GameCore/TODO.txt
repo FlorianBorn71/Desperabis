@@ -1,5 +1,4 @@
 bugs P0:
-- Submarine - make easier or mark path
 
 bugs P1:
 - ground tile with puddle seems lifted
@@ -9,44 +8,3 @@ Missing features:
 Improvements:
 - look through ceiling when sliding down in cathedral
 
-Levels to test:
-- Submarine
-
-
----------------------------------------------
-Fixed:
-- when overwriting savegame, the old name appears for a frame after confirmation
-- No text messages in Release/remove cheats
-- intro song: door not synced with music. Also repeat from 20s
-- skybox not high enough in general
-- burning flames are not flickering (not at all in meteor cutscene). Also light color is plain white, should be yellowish
-- coronas over fire in training
-- corona in room with spiders (training)
-- inside windmills depth artifacts
-- island visibility in Treppenhaus? Also missing wall in crystal ball cutscene
-- remove deph bias: Hedges
-- digging for key with the shovel (L19): Currently cut by ground texture
-- no lever sound
-- you can lose the stick in roof scene (gameplay bug in original as well?)
-- health bar sometimes gone (after F2?)
-- trees blitted into skybox (burning forest) need alpha
-- Settings
-  - keyboard assignment
-  - strave keys
-- Key in the bucket on the rope: Shouldn't the rope swing?
-- island visibility (graveyard)
-- witch head pointing down
-- key in windmill level not reachable
-- black clear color (burning forest)
-- Skythe model missing tip when 1st person model
-- Concrete block that falls over in mine level: Sticks in ground because of mismatching YPR?
-- windmill entry door missing - covered by wall polygon. 
-   - same for "Astloch" in big tree
-   - Machine in level 31 (pressure window)
-- visibility bbox fo morphed models (doors, ladder...)
-- graveyard moon blending
-- electric bolt
-- cursor movement
-- book text
-- music
-- cutscenes

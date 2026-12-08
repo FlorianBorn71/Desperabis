@@ -9,6 +9,7 @@
 #include <StringResources.h>
 #include "AudioPlayer.h"
 #include "ApplicationUi.h"
+#include "ApplicationPaths.h"
 #include "LightningPresentation.h"
 
 #include <DesperabisCommon.h>
@@ -138,7 +139,7 @@ namespace
 			temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
 			const auto contents = Desperabis::EncodeSettings(settings);
 			std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-			if (!file) { throw std::runtime_error("Cannot create settings.json next to the executable."); }
+			if (!file) { throw std::runtime_error("Cannot create settings.json in the game's user-data directory."); }
 			file.write(contents.data(), static_cast<std::streamsize>(contents.size()));
 			file.close();
 			if (!file || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -826,8 +827,7 @@ namespace
 		std::array<wchar_t, 32768> executable{};
 		const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
 		if (length == 0 || length >= executable.size()) { throw std::runtime_error("Cannot locate the game's save directory."); }
-		auto directory = std::filesystem::path(std::wstring(executable.data(), length)).parent_path();
-		if (directory.filename() == L"Debug") { directory = directory.parent_path(); }
+		const auto directory = ApplicationPaths::UserDataDirectory(std::filesystem::path(std::wstring(executable.data(), length)));
 		return directory / L"SaveGames" / (slot == Desperabis::GameContext::QuickSaveSlot ?
 			L"quicksav.spl" : L"STAND" + std::to_wstring(slot) + L".SPL");
 	}
@@ -837,7 +837,7 @@ namespace
 		std::array<wchar_t, 32768> executable{};
 		const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
 		if (length == 0 || length >= executable.size()) { throw std::runtime_error("Cannot locate settings.json."); }
-		return std::filesystem::path(std::wstring(executable.data(), length)).parent_path() / L"settings.json";
+		return ApplicationPaths::UserDataDirectory(std::filesystem::path(std::wstring(executable.data(), length))) / L"settings.json";
 	}
 
 	Desperabis::GameSettings ReadSettings()
