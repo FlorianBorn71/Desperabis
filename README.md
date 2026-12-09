@@ -24,6 +24,7 @@ In this article:
   - [Music](#music)
   - [Contributing](#contributing)
   - [New Renderer](#new-renderer)
+  - [AAA game artwork using AI](#aaa-game-artwork-using-ai)
 
 ## Important
 
@@ -31,7 +32,8 @@ In this article:
 - While the executables have been tested, you use it **at your own risk**.
 - Please review the source code and build it yourself if you have any concerns about security or reliability.
   
-That said, you might want to fast-forward to the [new renderer section](Docs/NewRenderer.md)!
+Great news! A re-furbished version of the full Desperabis game (running at high resolution under Windows) is now available in this repo.
+Just refer to the [new game section](Docs/NewGame.md)!
 
 ## Git Large File Storage (LFS)
 
