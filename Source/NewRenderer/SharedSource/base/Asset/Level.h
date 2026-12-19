@@ -50,7 +50,7 @@ protected:
     void CreateWallGeometry();
     std::shared_ptr<Renderable> CreateWaterGeometry(byte island, WaterSlotIndex slot,
         const byte* surfaces = nullptr, std::size_t rowStride = 0);
-    RenderableInstancePtr AddStaticCellObject(int x, int y, byte rawVal, HeightLevel atHeight, bool correctInitialPlacement = true);
+    RenderableInstancePtr AddStaticCellObject(int x, int y, byte rawVal, HeightLevel atHeight);
     static void ApplyFloorSurface(RenderableInstance& instance, byte surface);
     void CreateSkyGeometry();
     void CreateSkyCylinderMesh(std::vector<DrawCall>& drawcalls, ModelLoadingContext& context, ModelConversionContext& conversion, Texture* skyTexture, float repetitionsU, float relHeight, const Color4& col, TransparencyMode transparency, bool mirrorUpperBand = false);

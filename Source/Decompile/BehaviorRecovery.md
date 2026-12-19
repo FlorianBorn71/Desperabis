@@ -3319,26 +3319,29 @@ the corresponding clearance, regardless
 of its previous Y. Animation/model bounds can be oversized, so neither their
 bottom nor footprint corners determine this height. Bounds only identify thin
 decoration; explicit keys and oil/puddle objects do not require model bounds.
-Static models with water/mirror-receiver materials are also recognized as
+World objects with water/mirror-receiver materials are also recognized as
 puddles independently of native behavior/collision fields. Level 10's reflective
-puddles are grid-spawned model instances, not ordinary native object records;
-some have 7.9-unit bounds height and therefore fail the old thin-decal classifier.
-Mirror-receiver materials now identify these models directly, with no behavior
-required. Their height does not depend on bounds
-or proximity to the original floor.
+puddles also occur as grid-spawned model instances, not ordinary native object
+records; these retain their grid-floor anchor rather than using object clearance.
+Some have 7.9-unit bounds height because of raised details, so the whole model's
+height is not a reliable way to identify its ground surface.
 Static map frames still use converted model bounds to move away from their nearest
 authored grid wall, retaining their original mounting side and clearing it
 by two units. Only native XYZ changes; inactive objects, sprites and attached
 objects are excluded. Floor objects reset to the same fixed height on fresh
 loads, while already clear wall frames stay put. Corrections are idempotent.
 
-Fresh grid-instantiated mirror-receiver models and near-floor thin polygonal
-decals use two units of clearance. Controlled river-floor variants retain their
-shared terrain anchor. Ceiling models, flat water quads and water/shoreline
-tiles are excluded. This is an intentional departure from the depth-buffer-free
-native painter's renderer, not recovered native positioning logic.
+Grid-instantiated models, including puddles and controlled river-floor variants,
+retain their authored terrain anchor in fresh and saved scenes. At model load,
+only near-zero textured quads spanning the full tile footprint are snapped to
+local Y=0; puddle triangles and other details keep their authored heights.
+Model water receivers use a 0.5-DOS-unit material depth offset against coplanar
+ground; backing ground geometry and reflection planes remain unchanged.
+The object clearance
+policy is an intentional departure from the depth-buffer-free native painter's
+renderer, not recovered native positioning logic.
 Both original and deferred save restoration bypass the callback; the renderer's
-SPL load also disables floor-decal and raw-object corrections. Saved positions
+SPL load also disables raw-object corrections. Saved positions
 are never normalized. Regressions cover the original tutorial keys, level-11
 map frame, level-10 polygonal floor decals, physical/padded edges, water planes,
 idempotence and byte-preserving save loads.

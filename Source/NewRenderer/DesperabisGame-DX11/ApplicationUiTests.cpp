@@ -1013,6 +1013,89 @@ namespace
             "unsigned 13/15, projected depth and unchanged perspective/orthographic near clipping passed.\n";
     }
 
+    void CheckGroundTileLoading()
+    {
+        const auto read = [](const std::vector<VertexPositionI16>& positions,
+            const std::vector<ModelPolygon>& polygons, ModelLoadingContext& input)
+        {
+            const auto polygonOffset = 4 + positions.size() * sizeof(VertexPositionI16);
+            std::vector<byte> bytes(polygonOffset + polygons.size() * sizeof(ModelPolygon), 0);
+            const auto count = static_cast<uint16_t>(positions.size());
+            const auto polygonCount = static_cast<uint16_t>(polygons.size());
+            std::memcpy(bytes.data(), &count, sizeof(count));
+            std::memcpy(bytes.data() + 2, &polygonCount, sizeof(polygonCount));
+            std::memcpy(bytes.data() + 4, positions.data(), positions.size() * sizeof(VertexPositionI16));
+            std::memcpy(bytes.data() + polygonOffset, polygons.data(), polygons.size() * sizeof(ModelPolygon));
+            AssetStream stream(bytes);
+            Model model;
+            model.Read(stream, input);
+            return model;
+        };
+        for (const short height : {-20, 0, 20})
+        {
+            ModelLoadingContext input;
+            input.m_vertexPos.push_back({1,2,3,1});
+            input.m_polygons.push_back({6,0,0,0,0,0});
+            const auto model = read({{-510,height,-510}, {510,height,-510},
+                {510,height,510}, {-510,height,510},
+                {-100,-10,-100}, {100,-10,-100}, {0,-10,100}, {0,-1000,0}},
+                {{6,0,1,2,3,4}, {0x33,32,5,6,7,3}}, input);
+            Check(model.m_sourcePositions.size() == 8 &&
+                std::all_of(model.m_sourcePositions.begin(), model.m_sourcePositions.begin() + 4,
+                    [](const auto& position) { return position.y == 0.f; }) &&
+                std::all_of(input.m_vertexPos.begin() + 1, input.m_vertexPos.begin() + 5,
+                    [](const auto& position) { return position.y == 0.f; }) &&
+                input.m_vertexPos.front() == Vector4{1,2,3,1},
+                "Only a full-footprint ground quad must snap, even with tall details and preceding models/polygons.");
+            Check(std::all_of(model.m_sourcePositions.begin() + 4, model.m_sourcePositions.begin() + 7,
+                [](const auto& position) { return position.y == 10.f * DespVertToFloat; }) &&
+                model.m_sourcePositions.back().y == 1000.f * DespVertToFloat,
+                "Near-ground reflective triangles and tall details must retain their original heights.");
+        }
+        for (const auto& positions : std::vector<std::vector<VertexPositionI16>>{
+            {{-450,-10,-510}, {450,-10,-510}, {450,-10,510}, {-450,-10,510}},
+            {{-510,100,-510}, {510,100,-510}, {510,100,510}, {-510,100,510}},
+            {{-510,-30,-510}, {510,-30,-510}, {510,0,510}, {-510,0,510}},
+            {{-550,-10,-550}, {550,-10,-550}, {550,-10,550}, {-550,-10,550}}})
+        {
+            ModelLoadingContext input;
+            const auto model = read(positions, {{6,0,1,2,3,4}}, input);
+            Check(std::abs(model.m_sourcePositions.front().y + positions.front().y * DespVertToFloat) < 0.000001f,
+                "Partial decals, raised planes, thick geometry and oversized models must retain their heights.");
+        }
+        const auto bank = FORCE_GET(AssetManager::Instance().LoadAsset<ModelAnim>(L"VEKT\\VEKT45.3DA"));
+        for (int frame = 0; frame < 3; ++frame)
+        {
+            const auto* model = bank->GetModel(2, frame);
+            Check(std::all_of(model->m_sourcePositions.begin(), model->m_sourcePositions.begin() + 3,
+                [](const auto& position) { return position.y == 2.f * DespVertToFloat; }),
+                "Actual VEKT45 puddle vertices must retain their authored -2 mesh-unit height above ground.");
+        }
+        const auto* corrected = bank->GetModel(2, 0);
+        for (const int index : {3,5,6,7})
+        {
+            Check(corrected->m_sourcePositions.at(index).y == 0.f,
+                "Only the full ground quad in the real VEKT45 puddle model must be flattened.");
+        }
+        const auto puddles = FORCE_GET(AssetManager::Instance().LoadAsset<ModelAnim>(L"VEKT\\VEKT23.3DA"));
+        for (int frame = 0; frame < 2; ++frame)
+        {
+            const auto* model = puddles->GetModel(4, frame);
+            Check(std::all_of(model->m_sourcePositions.begin(), model->m_sourcePositions.begin() + 4,
+                [](const auto& position) { return position.y == 0.f; }) &&
+                std::all_of(model->m_drawCalls.begin(), model->m_drawCalls.end(),
+                    [](const auto& draw)
+                    {
+                        return draw.m_material.m_depthOffset ==
+                            (draw.m_material.m_transparencyType == TransparencyMode::Water ? 0.5f * DespToFloat : 0.f);
+                    }),
+                "Both original level-10 puddle backings must stay planar; only water receivers gain half-unit depth clearance.");
+        }
+        Check(puddles->GetModel(4, 1)->m_sourcePositions.at(13).y == 65.f * DespVertToFloat,
+            "The remaining level-10 tile's tall detail must remain intact, without excluding its backing from correction.");
+        std::cout << "Ground quads: selective snapping, authored puddle/detail heights, partial/raised/thick exclusions, VEKT45 and both level-10 puddle models passed.\n";
+    }
+
     void CheckModelSortingDepthOverrides(ID3D11Device3* device, ID3D11DeviceContext3* context)
     {
         const auto checkGpuOffsets = [&](const Model& model, float scale, byte maximumPriority,
@@ -1065,6 +1148,21 @@ namespace
         Check(caveExtras->GetModel(2, 0)->m_sortingDepthBiasScale == 0.00002f &&
             caveExtras->GetModel(2, 1)->m_sortingDepthBiasScale == 0.00002f,
             "Only the architectural cave additions may lose depth bias, not adjacent props.");
+        const auto graveyard = FORCE_GET(assets.LoadAsset<ModelAnim>(L"VEKT\\VEKT29.3DA"));
+        constexpr byte pavingPriorities[]{2,3,0,0,3};
+        for (int frame = 0; frame < graveyard->m_numFrames; ++frame)
+        {
+            const auto* paving = graveyard->GetModel(1, frame);
+            checkGpuOffsets(*paving, 0.02f, pavingPriorities[frame]);
+            Check(std::all_of(paving->m_drawCalls.begin(), paving->m_drawCalls.end(),
+                [](const auto& draw) { return draw.m_material.m_depthOffset == 0.f; }),
+                "Only authored stone priorities may gain clearance; the whole paving model must not move toward the camera.");
+            const auto* grave = graveyard->GetModel(0, frame);
+            Check(grave->m_sortingDepthBiasScale == 0.00002f &&
+                std::all_of(grave->m_drawCalls.begin(), grave->m_drawCalls.end(),
+                [](const auto& draw) { return draw.m_material.m_depthOffset == 0.f; }),
+                "Paving clearance must not change neighboring graves or their digging geometry.");
+        }
         checkGpuOffsets(*table->GetModel(1, 1), 0.f, 0);
         Check(table->GetModel(1, 0)->m_sortingDepthBiasScale == 0.00002f &&
             table->GetModel(1, 2)->m_sortingDepthBiasScale == 0.00002f &&
@@ -4283,35 +4381,47 @@ namespace
         RenderingSettings settings;
         ProfilingStats stats;
         stats.ResetRenderStats();
-        RenderContextDX11 render(renderer, result, settings, stats);
-        render.BeginRendering();
-        render.BeginRenderTargetScope(RenderTargetPassType::MainView);
         const float gray[]{0.8f,0.8f,0.8f,1.f};
-        context->ClearRenderTargetView(target.colorView.Get(), gray);
-        context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
-        render.TrackGlobals();
-        render.BeginWaterRendering();
-        render.PrepareRefraction(true);
-        render.SetGeometryPassType(GeometryPassType::MirrorReceiver);
-        render.SetBlendState(TransparencyMode::Water);
-        ComPtr<ID3D11RasterizerState> before;
-        context->RSGetState(&before);
-        render.PrepareWaterRendering(water);
-        ComPtr<ID3D11RasterizerState> during;
-        context->RSGetState(&during);
-        D3D11_RASTERIZER_DESC state{};
-        during->GetDesc(&state);
-        Check(state.CullMode == D3D11_CULL_NONE, "Water receivers must actually draw their underwater backfaces.");
-        render.RenderInstance<GeometryPassType::MirrorReceiver>(instance.get(), TransparencyMode::Water);
-        render.EndWaterRendering();
-        ComPtr<ID3D11RasterizerState> after;
-        context->RSGetState(&after);
-        Check(after.Get() == before.Get(), "Water rendering must restore the original rasterizer state.");
-        render.EndRenderTargetScope();
-        render.EndRendering();
-        const auto pixels = target.Pixels(device, context);
+        const auto renderSurface = [&](float offset, float depth)
+        {
+            override.m_depthOffset = offset;
+            override.ComputeHash();
+            RenderContextDX11 render(renderer, result, settings, stats);
+            render.BeginRendering();
+            render.BeginRenderTargetScope(RenderTargetPassType::MainView);
+            context->ClearRenderTargetView(target.colorView.Get(), gray);
+            context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, depth, 0);
+            render.TrackGlobals();
+            render.BeginWaterRendering();
+            render.PrepareRefraction(true);
+            render.SetGeometryPassType(GeometryPassType::MirrorReceiver);
+            render.SetBlendState(TransparencyMode::Water);
+            ComPtr<ID3D11RasterizerState> before;
+            context->RSGetState(&before);
+            render.PrepareWaterRendering(water);
+            ComPtr<ID3D11RasterizerState> during;
+            context->RSGetState(&during);
+            D3D11_RASTERIZER_DESC state{};
+            during->GetDesc(&state);
+            Check(state.CullMode == D3D11_CULL_NONE, "Water receivers must actually draw their underwater backfaces.");
+            render.RenderInstance<GeometryPassType::MirrorReceiver>(instance.get(), TransparencyMode::Water);
+            render.EndWaterRendering();
+            ComPtr<ID3D11RasterizerState> after;
+            context->RSGetState(&after);
+            Check(after.Get() == before.Get(), "Water rendering must restore the original rasterizer state.");
+            render.EndRenderTargetScope();
+            render.EndRendering();
+            return target.Pixels(device, context);
+        };
+        const auto pixels = renderSurface(0.f, 1.f);
         Check(std::any_of(pixels.begin(), pixels.end(), [](auto pixel)
             { return (pixel & 0xffffff) != 0xcccccc; }), "The underside water receiver must produce refraction pixels.");
+        const float occluderDepth = 10.f / 9.95f - 0.5f / (9.95f * (1.f - 0.25f * DespToFloat));
+        const auto occluded = renderSurface(0.f, occluderDepth);
+        Check(std::all_of(occluded.begin(), occluded.end(),
+            [](auto pixel) { return (pixel & 0xffffff) == 0xcccccc; }) &&
+            renderSurface(0.5f * DespToFloat, occluderDepth) == pixels,
+            "Half-unit receiver bias must overcome a quarter-unit depth overlap without changing water pixels or geometry.");
         model.m_drawCalls[0].m_primitiveCount = 1;
         auto secondDraw = model.m_drawCalls[0];
         secondDraw.m_firstIndex = 3;
@@ -7781,19 +7891,11 @@ namespace
                 model.BuildOriginal(shoreline->GetLevelInfo(), modelGeometry);
                 Check(model.Walls().size() == 1, "The final authored/native tile must retain its static floor/ceiling model.");
                 const auto& position = model.Walls()[0]->GetTransform().GetTranslation();
-                float expectedY = ceiling ? 100.f * DespToFloat : physical ? 0.f : -510.f * DespToFloat;
-                const auto& local = model.Walls()[0]->GetRenderable()->m_localBounds.m_box;
-                const float floorY = model.GetHeightAtPos(Vector(position.GetX(), expectedY, position.GetZ()));
-                if (!ceiling && (model.Walls()[0]->HasWaterMaterials() ||
-                    (local.m_max.GetY() - local.m_min.GetY() <= 2.f * DespToFloat &&
-                        std::abs(expectedY - floorY) <= 8.f * DespToFloat)))
-                {
-                    expectedY = floorY + 2.f * DespToFloat;
-                }
+                const float expectedY = ceiling ? 100.f * DespToFloat : physical ? 0.f : -510.f * DespToFloat;
                 Check(std::abs(position.GetX() - (model.GetCellArray().GridPosX(width - 1) + 50.f * DespToFloat)) < 0.0001f &&
                     std::abs(position.GetZ() - (model.GetCellArray().GridPosY(height - 1) + 50.f * DespToFloat)) < 0.0001f &&
                     std::abs(position.GetY() - expectedY) < 0.0001f,
-                    "Edge models must preserve native corner anchors, except the fresh thin-floor offset; ceilings stay unchanged.");
+                    "Floor and ceiling edge models must preserve native corner anchors without a decal origin lift.");
                 modelGeometry[4 + plane * count + count - 1] = 0;
             }
         }
@@ -10667,7 +10769,7 @@ namespace
         FORCE_WAIT(scene.CreateScene());
         FloorLevel fresh;
         fresh.Initialize(*scene.m_level);
-        int puddles = 0, reflectiveTiles = 0, thickReflectiveTiles = 0;
+        int floorModels = 0, reflectiveTiles = 0, thickReflectiveTiles = 0;
         const auto& cells = scene.m_level->GetCellArray();
         for (int z = 0; z < cells.m_sizeZ; ++z)
         {
@@ -10678,17 +10780,24 @@ namespace
                 const auto restored = saved.AddStaticCellObject(x, z, raw, HeightLevel::Floor);
                 const auto corrected = fresh.AddStaticCellObject(x, z, raw, HeightLevel::Floor);
                 Check(restored && corrected, "Authored polygonal floor models must exist in both fresh and saved scenes.");
+                const auto* tile = static_cast<const Model*>(corrected->GetRenderable());
+                const auto position = cells.GetCenterPos(x, z, HeightLevel::Floor);
+                Check(std::abs(corrected->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f &&
+                    std::abs(restored->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f,
+                    "All static floor models, including puddles with tall details, must meet the grid floor in fresh and saved scenes.");
+                ++floorModels;
                 if (restored->HasWaterMaterials())
                 {
                     Check(!cells.GetCell(x, z).IsWaterSurface(),
                         "Level-10 reflective puddle models must be distinct from grid water surfaces.");
-                    const auto position = cells.GetCenterPos(x, z, HeightLevel::Floor);
                     const auto origin = corrected->GetTransform().GetTranslation();
-                    const auto controlled = fresh.AddStaticCellObject(x, z, raw, HeightLevel::Floor, false);
-                    Check(std::abs(restored->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f &&
-                        controlled && std::abs(controlled->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f &&
-                        std::abs(origin.GetY() - fresh.GetHeightAtPos(origin) - 2.f * DespToFloat) < 0.00001f,
-                        "Every actual level-10 mirror-receiver puddle must use floor plus two units; saved and controlled-terrain anchors stay unchanged.");
+                    Check(std::all_of(tile->m_drawCalls.begin(), tile->m_drawCalls.end(),
+                        [](const auto& draw)
+                        {
+                            return draw.m_material.m_depthOffset ==
+                                (draw.m_material.m_transparencyType == TransparencyMode::Water ? 0.5f * DespToFloat : 0.f);
+                        }),
+                        "Level-10 puddles must keep their geometry and backing depth while water receivers gain half-unit clearance.");
                     const auto& bounds = restored->GetGlobalBounds().m_box;
                     thickReflectiveTiles += bounds.m_max.GetY() - bounds.m_min.GetY() > 2.f * DespToFloat;
 
@@ -10721,22 +10830,13 @@ namespace
                     Check(savedObject == originalObject, "Saved material-identified puddles must not receive floor correction.");
                     ++reflectiveTiles;
                 }
-                if (cells.GetCell(x, z).IsWaterSurface()) { continue; }
-                const auto& box = restored->GetGlobalBounds().m_box;
-                if (box.m_max.GetY() - box.m_min.GetY() > 2.f * DespToFloat) { continue; }
-                const auto position = cells.GetCenterPos(x, z, HeightLevel::Floor);
-                Check(std::abs(restored->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f &&
-                    std::abs(corrected->GetTransform().GetTranslation().GetY() -
-                        fresh.GetHeightAtPos(corrected->GetTransform().GetTranslation()) - 2.f * DespToFloat) < 0.00001f,
-                    "Fresh polygonal puddle origins must equal floor plus two units; SPL-loaded tile models retain their saved placement.");
-                ++puddles;
             }
         }
-        Check(puddles > 0, "The placement regression must cover actual level-10 polygonal puddles, not water quads or sprites.");
+        Check(floorModels > 0, "The placement regression must cover actual level-10 static floor models.");
         Check(reflectiveTiles > 0 && thickReflectiveTiles > 0,
             "Placement tests must cover actual behaviorless level-10 mirror-receiver models exceeding the old two-unit thickness limit.");
-        std::cout << "Fresh placement: " << raisedKeys << " raised keys, level-11 wall frame and " << puddles <<
-            " thin polygonal floor decals, " << reflectiveTiles << " mirror-receiver puddles (" << thickReflectiveTiles <<
+        std::cout << "Fresh placement: " << raisedKeys << " raised keys, level-11 wall frame and " << floorModels <<
+            " grid-aligned floor models, " << reflectiveTiles << " mirror-receiver puddles (" << thickReflectiveTiles <<
             " thicker than two units); behaviorless world-object classification, idempotence and SPL preservation passed.\n";
     }
 
@@ -11906,6 +12006,7 @@ int main(int argc, char* argv[])
         CheckDirectionalShadows(renderer, device.Get(), context.Get());
         CheckSmoothPolygonNormals(renderer, device.Get(), context.Get());
         CheckPrimitiveSortingDepth(renderer, device.Get(), context.Get());
+        CheckGroundTileLoading();
         CheckModelSortingDepthOverrides(device.Get(), context.Get());
         CheckLevel24WindmillDoors(renderer, device.Get(), context.Get());
         CheckFoggyMoon(renderer, device.Get(), context.Get());

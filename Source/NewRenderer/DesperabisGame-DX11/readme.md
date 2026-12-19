@@ -653,6 +653,19 @@ direction `{0,0,100}` rather than the old host's `{-256,0,0}` (a 90-degree
 difference). Saved views and recorded cutscene headings remain unchanged.
 Architectural VEKT6 cave tiles and VEKT9 animation 3 frames 3/4 use zero sorting
 depth-bias scale; adjacent VEKT9 props keep their existing scale.
+At model load, individual textured ground quads spanning the full X/Z tile
+footprint, within two DOS units of zero and with at most two units of vertical
+extent, are flattened to local Y=0 before bounds, normals, physics and GPU
+buffers are generated. Puddle vertices and other details keep their authored
+heights, including in models with taller details. No ground-tile marker is
+stored on Model. Model water receivers use a small 0.5-DOS-unit material depth
+offset to prevent coplanar puddle fighting; backing ground, vertex positions
+and reflection planes remain unchanged. Grid water quads are unaffected.
+Static floor models stay at the grid-floor origin in both fresh and saved
+scenes, rather than receiving the generic two-unit decal lift.
+VEKT29 animation 2's graveyard paving
+uses sorting-bias scale 0.02: its priority-2/3 stones receive 1/1.5 DOS units
+of depth clearance while priority-zero backing faces remain unbiased.
 Tab is still a development level-switching shortcut.
 
 Headless presentation tests use D3D11 WARP plus the debug layer; no window,
