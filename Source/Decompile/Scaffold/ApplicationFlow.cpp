@@ -29,7 +29,7 @@ namespace Desperabis
 
     float GameContext::GetMenuRowY(std::size_t row) const
     {
-        if (menuPage == MenuPage::Settings) { return 43.f + static_cast<float>(row) * 22.f; }
+        if (menuPage == MenuPage::Settings) { return 43.f + static_cast<float>(row) * 20.f; }
         if (menuPage == MenuPage::ChapterSelection) { return 68.f + static_cast<float>(row) * 24.f; }
         std::size_t count = 6;
         float spacing = 24.f, height = MenuLineHeight, center = ApplicationPresentation::Height * 0.5f;
@@ -52,7 +52,7 @@ namespace Desperabis
     float GameContext::GetMenuCursorTargetY() const
     {
         if (!UsesMenuBackground(menuPage)) { return 0; }
-        if (menuPage == MenuPage::Settings) { return GetMenuRowY(settingsFocus) + 5.f; }
+        if (menuPage == MenuPage::Settings) { return GetMenuRowY(settingsFocus) + 2.f; }
         const auto row = menuPage == MenuPage::ChapterSelection ? chapterFocus :
             menuPage == MenuPage::LoadGame || menuPage == MenuPage::SaveGame ? saveFocus : mainMenuFocus;
         return GetMenuRowY(row) + 5.f;
@@ -839,7 +839,7 @@ namespace Desperabis
             else
             {
                 if (navigation == InputKey::UiUpKey && settingsFocus > 0) { --settingsFocus; }
-                if (navigation == InputKey::UiDownKey && settingsFocus < 7) { ++settingsFocus; }
+                if (navigation == InputKey::UiDownKey && settingsFocus < 8) { ++settingsFocus; }
                 const int adjustment = navigation == InputKey::UiLeftKey ? -1 :
                     navigation == InputKey::UiRightKey ? 1 : 0;
                 const bool confirm = wasPressed(InputKey::UiConfirmKey);
@@ -855,15 +855,16 @@ namespace Desperabis
                     volume = static_cast<std::uint8_t>(std::clamp(volume + adjustment * 5, 0, 100));
                     PreviewSettingsVolumes(settingsDraft.soundVolume, settingsDraft.musicVolume);
                 }
-                if (confirm && settingsFocus == 4) { SetMenuPage(MenuPage::KeyboardLayout); }
-                if (confirm && settingsFocus == 5) { SetMenuPage(MenuPage::KeyboardSetup); }
-                if (confirm && settingsFocus == 6)
+                if (settingsFocus == 4 && (adjustment || confirm)) { settingsDraft.shadows = !settingsDraft.shadows; }
+                if (confirm && settingsFocus == 5) { SetMenuPage(MenuPage::KeyboardLayout); }
+                if (confirm && settingsFocus == 6) { SetMenuPage(MenuPage::KeyboardSetup); }
+                if (confirm && settingsFocus == 7)
                 {
                     settingsDraft = GameSettings{};
                     PreviewSettingsVolumes(settingsDraft.soundVolume, settingsDraft.musicVolume);
                     settingsError.clear();
                 }
-                if (confirm && settingsFocus == 7) { LeaveSettings(); }
+                if (confirm && settingsFocus == 8) { LeaveSettings(); }
             }
             break;
         case MenuPage::KeyboardLayout:
@@ -1216,9 +1217,9 @@ namespace Desperabis
         if (menuPage == MenuPage::Settings)
         {
             text(180, 12, GetString("menu_settings"), normal, 0.85f, UiTextAlignment::Center);
-            constexpr std::array<std::string_view, 8> labels{
+            constexpr std::array<std::string_view, 9> labels{
                 "settings_resolution", "settings_screen_mode", "settings_sound_volume", "settings_music_volume",
-                "settings_show_keys", "settings_change_keys", "settings_defaults", "settings_back"};
+                "settings_shadows", "settings_show_keys", "settings_change_keys", "settings_defaults", "settings_back"};
             for (std::size_t row = 0; row < labels.size(); ++row)
             {
                 text(60, GetMenuRowY(row), GetString(labels[row]), row == settingsFocus ? bright : normal, 0.62f);
@@ -1226,6 +1227,7 @@ namespace Desperabis
             const auto resolution = ScreenResolutions[settingsDraft.resolution];
             text(230, GetMenuRowY(0), std::to_string(resolution.width) + "x" + std::to_string(resolution.height), normal, 0.62f);
             text(230, GetMenuRowY(1), GetString(settingsDraft.fullscreen ? "settings_fullscreen" : "settings_windowed"), normal, 0.62f);
+            text(230, GetMenuRowY(4), GetString(settingsDraft.shadows ? "settings_on" : "settings_off"), normal, 0.62f);
             for (const auto row : {2, 3})
             {
                 const int volume = row == 2 ? settingsDraft.soundVolume : settingsDraft.musicVolume;

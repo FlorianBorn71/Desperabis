@@ -58,6 +58,96 @@ Release builds keep a fixed window title and omit debug-only gameplay prompts.
 Free camera, collision/invulnerability and ammo cheats, automatic weapon/map
 grants, and Tab/Shift+Tab level navigation are available only in Debug.
 Diagnostic errors remain logged in both configurations.
+
+### Directional shadow prototype (DX11)
+
+The playable DX11 host permits `RenderingSettings::directionalShadows` only
+for outdoor levels: the presence of a sky texture is the same heuristic used
+to create the sky and select outdoor lighting. The policy is checked every
+world frame, so F7 cannot force shadows into indoor levels. In mixed levels,
+the native teleporter destination's `playerIndoors` flag also suppresses
+shadows until an outdoor teleport destination restores it. This is not a
+general roof/room detector for walking through doorways. Underwater views
+disable world shadows too. The saved Shadows option and debug toggle must
+both be enabled.
+Level 33 is explicitly treated as indoor despite its sky texture (the staircase).
+Other renderer users retain the default of disabled shadows.
+
+`shadowSunDirection` points **toward** the sun in world space (positive Y is
+up). Outdoor levels use the direction of their first live, visible sun/moon
+sprite, sharing its sky-position conversion rather than its native world
+coordinates. The height component is doubled before normalization for a
+steeper inclination without changing azimuth. Levels without one fall back to `{1,1,1}`, diagonally down from
+above; a previous level's direction is never carried over. Its length does
+not matter. `shadowDarkness` defaults to `0.5` (50% darkening, not remaining
+brightness); `0` leaves pixels unchanged. Shadow attenuation has a subtle
+blue skylight tint (RGB attenuation ratios `1,0.98,0.95`), so full-strength
+shadow retains a trace of blue rather than going completely black.
+`shadowRange` is the camera-centred half-width, initially 1500
+DOS units. `shadowDepthBias` is the normalized comparison-depth offset,
+initially `0.00002`; increase it to suppress acne or decrease it to tighten
+contact edges. Direction, darkness, range and bias are runtime renderer
+settings; only the user's Shadows on/off preference is persisted.
+
+The prototype renders an independent light-view caster list into a 2048-square
+depth map before the scene, preserving the main view's face-culling mode so
+single-sided sprites and billboard primitives also cast. Receiver-plane depth
+correction, a small adjustable comparison bias, alpha testing and 3x3 comparison
+filtering avoid the large raster offsets that detached shadows from walls.
+Off-screen and visibility-grid-hidden
+objects can cast shadows. Opaque world geometry receives a multiplicative
+darkening before fog; no directional illumination or real sun light is added.
+Back-facing surface normals also receive a cosine-weighted negative directional
+light: the shadow amount is the greater of map occlusion and
+`saturate(dot(normal, normalizedSunDirection))`. The native normals point inward,
+so positive dot products identify surfaces facing away from the sun. The two
+terms do not stack beyond `shadowDarkness`. Normal-based darkening continues
+outside the map's limited coverage; only the map term fades at its border.
+An oblique back-facing wall receives partial cosine-weighted darkness; only
+a normal directly away from the sun, or map occlusion, reaches the full amount.
+Sky, alpha/additive effects, water surfaces, mirror views, reveal-only casters,
+UI and first-person/foreground geometry are excluded. The single shadow map
+has limited coverage, a fading border and no cascades; expect prototype-quality
+resolution and bias trade-offs, particularly at low sun angles.
+The map is generated once per main scene render, not once per water reflection.
+Mirror views currently neither regenerate nor sample it.
+Story books deliberately keep their page-cast shadows, independent of the
+current level's indoor state, with a fixed diagonal direction and 60% of the
+world shadow darkness (30% at the default world 50%). The saved Shadows
+option and debug toggle affect books too.
+
+In a **Debug build**, use these keys during gameplay (no modifiers):
+
+- **F3/F4:** rotate sun azimuth by 5 degrees.
+- **F8/F9:** raise/lower elevation by 5 degrees (clamped to 5..85 degrees).
+- **F10/F11:** make shadows brighter/darker by 5 percentage points.
+- **F7:** toggle directional shadows.
+
+**F5** remains quicksave and **F6** remains quickload in both build configurations.
+Navigation keys, Ctrl and Shift are no longer used for shadow tuning. The
+function keys are consumed rather than passed to gameplay bindings. Current
+values appear in the gameplay prompt and debugger output. F7 is a runtime
+debug toggle, not a bypass for the saved preference or indoor suppression.
+Sun direction resets on the next level load. Release builds use the same initial shadow settings but
+do not include these debug controls.
+
+While lightning is visible, the most recent flash's presentation-light
+direction temporarily replaces the sun/moon direction. Clearing the flash
+restores the level's normal direction without changing the saved/debug base
+settings or bypassing indoor suppression. This still uses the single shadow map.
+Fullbright/unlit materials do not receive either map or normal-based shadows.
+The level-95 epilogue sun is a normal vector actor in native slot 2; its
+renderer-only object presentation marks it fullbright.
+
+Focused WARP regression tests:
+
+```powershell
+msbuild Source\NewRenderer\DesperabisGame-DX11\ApplicationUiTests.vcxproj /p:Configuration=Release /p:Platform=x64 /nologo
+.\Source\NewRenderer\DesperabisGame-DX11\x64\Release\ApplicationUiTests\ApplicationUiTests.exe --directional-shadows-only
+```
+
+### Further presentation details
+
 Successful save overwrites update the cached slot name before the save menu
 fades away, so the old name does not flash after confirming the replacement.
 Incoming gameplay executes one native tick while the screen is still fully
@@ -198,7 +288,10 @@ sample that local image, while coronas sample depth at full-backbuffer coordinat
 Windowed mode uses the selected client size.
 Enter confirms the new display; Escape or a 15-second timeout restores the
 previous mode. The timeout continues while unfocused or minimized. Restore
-Defaults resets the editable display, volumes and bindings.
+Defaults resets the editable display, volumes, shadows and bindings.
+The Shadows row defaults to On and affects outdoor world shadows and book
+page shadows. Settings rows are spaced to fit all nine controls; the sword
+cursor is three native pixels higher than the main-menu text offset.
 
 Keyboard setup reveals each next action only after receiving a fresh key
 press, in the original layout order. Duplicate keys and reserved Escape,
@@ -212,8 +305,9 @@ regardless of gameplay bindings. Debug F/N shortcuts yield to assigned keys.
 
 `settings.json` lives in the user-data directory described above, shared by
 development Debug/Release and the repository's published game.
-Version 1 stores a resolution index (0..2), fullscreen flag,
+Version 1 stores a resolution index (0..2), fullscreen flag, `shadows` boolean,
 independent volume percentages (0..100), and all fourteen action-key IDs.
+Older version-1 files without `shadows` remain valid and default to On.
 Key IDs match Win32 virtual keys, including distinct left/right modifiers.
 Missing files use defaults; malformed, out-of-range, duplicate or reserved
 bindings reject the whole file with an explicit warning and use defaults.

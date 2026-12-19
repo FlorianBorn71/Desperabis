@@ -19,6 +19,22 @@ bool GamePlay::IsElectricBolt(const RawGameObject& object)
 
 namespace
 {
+    class FullbrightContext final : public ObjectPresentationContext
+    {
+    public:
+        bool Matches(const RawGameObject&) const override { return true; }
+        void Update(const RawGameObject&, RenderableInstance* instance) override
+        {
+            if (!instance || !instance->GetRenderable()) { return; }
+            for (auto& material : instance->GetOrCreateMaterialOverrides())
+            {
+                material.m_applyLighting = false;
+                material.ComputeHash();
+            }
+        }
+        void Remove(Scene&) override {}
+    };
+
     void ApplyAdditiveMaterials(RenderableInstance* instance)
     {
         if (!instance || !instance->GetRenderable()) { return; }
@@ -434,6 +450,13 @@ std::shared_ptr<ObjectPresentationContext> GamePlay::CreateObjectPresentation(
     if (slot < 1 || slot > 165) { throw std::out_of_range("Object presentation slots must be in 1..165."); }
     const PropertyAccessorBase properties(object);
     if (properties.GetHealth() <= 0) { return {}; }
+    // The epilogue sun is a normal vector actor in native slot 2, not a Moon sky sprite.
+    if (levelIndex == 95 && slot == 2)
+    {
+        auto context = std::make_shared<FullbrightContext>();
+        context->Update(object, instance);
+        return context;
+    }
     if (levelIndex == 30 && (slot == 19 || slot == 20))
     {
         const bool key = slot == 19;

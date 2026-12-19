@@ -202,6 +202,8 @@ void BookScene::Draw(const Desperabis::UiStoryBook& view, float aspect, Renderer
     DefaultVisibilityContext visibility;
     VisibilityResult visible;
     auto bookSettings = settings;
+    bookSettings.shadowDarkness *= 0.6f;
+    bookSettings.shadowSunDirection = {1,1,1};
     bookSettings.renderSky = false;
     bookSettings.renderCoronas = false;
     bookSettings.dynamicLights = true;

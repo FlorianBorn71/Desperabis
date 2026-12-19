@@ -14,6 +14,7 @@ enum class GeometryPassType
     Sky,
     Instances,
     MirrorReceiver,
+    DirectionalShadow,
     InstancesInFlames
 };
 

@@ -39,6 +39,10 @@ namespace
 {
 #ifdef _DEBUG
 	constexpr bool g_cheatMode = true;
+	bool IsShadowDebugKey(UINT key)
+	{
+		return key == VK_F3 || key == VK_F4 || (key >= VK_F7 && key <= VK_F11);
+	}
 #else
 	constexpr bool g_cheatMode = false;
 #endif
@@ -76,6 +80,7 @@ namespace
 	FileManagerBuiltIn g_fileManager;
 	NullPhysicsModule g_physics;
 	RenderingSettings g_renderSettings;
+	bool g_shadowDebugEnabled = true;
 	VisibilitySettings g_visSettings{ (uint32_t)GamePlay::VisibilityFilter::NormalRendering };
 	ProfilingStats g_profilingStats;
 	std::unique_ptr<LevelScene> g_scene;
@@ -227,6 +232,10 @@ namespace
 		RenderingSettings GetWorldRenderSettings() const
 		{
 			auto settings = g_renderSettings;
+			settings.directionalShadows = g_shadowDebugEnabled;
+			if (g_scene) { g_scene->ApplyDirectionalShadowPolicy(settings, GetSettings().shadows, playerIndoors); }
+			else { settings.directionalShadows = false; }
+			m_lightning.ApplyShadowDirection(settings);
 			settings.renderSky = g_scene ? g_scene->IsSkyVisible() : skyEnabled;
 			settings.clearColorOverride = Vector4{0.015f,0.015f,0.015f,0.f};
 			settings.scissorRect.reset();
@@ -242,6 +251,7 @@ namespace
 				settings.fogOverride = FogParameters{
 					{0.045f,0.065f,0.055f}, 1.f / (400.f * DespToFloat), 160.f * DespToFloat, true};
 				settings.renderSky = false;
+				settings.directionalShadows = false;
 			}
 			return settings;
 		}
@@ -485,6 +495,7 @@ namespace
 			ClearGameObjects();
 			g_applicationUi.Clear();
 			g_scene = std::move(scene);
+			g_scene->ConfigureDirectionalShadows(g_renderSettings);
 			g_worldTime = 0;
 			g_freeCam->JumpTo(g_scene->GetInitialPosition());
 			if (g_cheatMode && !savedData && CanApplyWeaponCheatLoadout(request.levelNumber)) { ApplyCheatLoadout(); }
@@ -1242,6 +1253,13 @@ namespace
 		const bool hasFocus = GetForegroundWindow() == g_hWnd;
 		auto IsKeyPressed = [hasFocus](int key)
 		{
+#ifdef _DEBUG
+			if (hasFocus && g_gameCore->GetMenuPage() == Desperabis::MenuPage::Gameplay &&
+				IsShadowDebugKey(static_cast<UINT>(key)))
+			{
+				return false;
+			}
+#endif
 			return g_pressedKeyboardKeys[key] || (hasFocus && (GetAsyncKeyState(key) & 0x8000) != 0);
 		};
 
@@ -1418,6 +1436,8 @@ namespace
 
 	void Render()
 	{
+		auto uiSettings = g_renderSettings;
+		uiSettings.directionalShadows = g_shadowDebugEnabled && g_gameCore->GetSettings().shadows;
 		const auto presentation = g_gameCore->GetApplicationPresentation();
 		const auto& tint = presentation.screenTint;
 		g_renderer.SetVignette(nullptr, {tint.r,tint.g,tint.b,255});
@@ -1476,7 +1496,7 @@ namespace
 		{
 		    g_renderer.SetItemPreview(nullptr, false, {});
 		    g_applicationUi.DrawBossFall(g_gameCore->GetBossFallView(), g_renderer, *g_scene->m_level,
-		        g_renderSettings, g_profilingStats, g_viewport, g_d3dContext.Get(),
+		        g_gameCore->GetWorldRenderSettings(), g_profilingStats, g_viewport, g_d3dContext.Get(),
 		        g_renderTargetView.Get(), g_depthStencilView.Get());
 		    g_renderer.RenderVignette(g_profilingStats);
 		    g_profilingStats.Update();
@@ -1507,7 +1527,7 @@ namespace
 			if (!presentation.commands.empty())
 			{
 				g_applicationUi.Draw(presentation, g_renderer, *g_scene->m_level, *g_promptFont, *g_hudAnimations,
-					g_renderSettings, g_profilingStats, g_viewport, g_d3dContext.Get(),
+					uiSettings, g_profilingStats, g_viewport, g_d3dContext.Get(),
 					g_renderTargetView.Get(), g_depthStencilView.Get());
 			}
 		}
@@ -1518,7 +1538,7 @@ namespace
 			elements.m_mainCamera = g_camera.get();
 			g_renderer.RenderSceneElements(elements, g_renderSettings, g_profilingStats);
 			g_applicationUi.Draw(presentation, g_renderer, *g_scene->m_level, *g_promptFont, *g_hudAnimations,
-				g_renderSettings, g_profilingStats, g_viewport, g_d3dContext.Get(),
+				uiSettings, g_profilingStats, g_viewport, g_d3dContext.Get(),
 				g_renderTargetView.Get(), g_depthStencilView.Get());
 		}
 		g_renderer.RenderVignette(g_profilingStats);
@@ -1554,6 +1574,35 @@ namespace
 			return 0;
 		case WM_SYSKEYDOWN:
 		case WM_KEYDOWN:
+#ifdef _DEBUG
+			if (g_initialized && g_gameCore->GetMenuPage() == Desperabis::MenuPage::Gameplay &&
+				IsShadowDebugKey(static_cast<UINT>(wParam)))
+			{
+				if (wParam == VK_F7 && (lParam & (1 << 30)) != 0) { return 0; }
+				auto& sun = g_renderSettings.shadowSunDirection;
+				float azimuth = std::atan2(sun.z, sun.x);
+				float elevation = std::atan2(sun.y, std::sqrt(sun.x * sun.x + sun.z * sun.z));
+				const float step = 5.f * Math::ToRad;
+				if (wParam == VK_F3) { azimuth -= step; }
+				if (wParam == VK_F4) { azimuth += step; }
+				if (wParam == VK_F8) { elevation += step; }
+				if (wParam == VK_F9) { elevation -= step; }
+				elevation = std::clamp(elevation, step, 85.f * Math::ToRad);
+				sun = {std::cos(azimuth) * std::cos(elevation), std::sin(elevation),
+					std::sin(azimuth) * std::cos(elevation)};
+				if (wParam == VK_F10) { g_renderSettings.shadowDarkness -= 0.05f; }
+				if (wParam == VK_F11) { g_renderSettings.shadowDarkness += 0.05f; }
+				g_renderSettings.shadowDarkness = std::clamp(g_renderSettings.shadowDarkness, 0.f, 1.f);
+				if (wParam == VK_F7) { g_shadowDebugEnabled = !g_shadowDebugEnabled; }
+				const auto message = std::string("Shadows ") + (g_gameCore->GetWorldRenderSettings().directionalShadows ? "on" : "off") +
+					"; azimuth " + std::to_string(static_cast<int>(azimuth / Math::ToRad)) +
+					"; elevation " + std::to_string(static_cast<int>(elevation / Math::ToRad)) +
+					"; darkness " + std::to_string(static_cast<int>(g_renderSettings.shadowDarkness * 100.f + 0.5f)) + "%";
+				g_gameCore->PromptUserMessage(message, 120);
+				OutputDebugStringA((message + "\n").c_str());
+				return 0;
+			}
+#endif
 			if ((lParam & (1 << 30)) == 0)
 			{
 				auto key = static_cast<UINT>(wParam);

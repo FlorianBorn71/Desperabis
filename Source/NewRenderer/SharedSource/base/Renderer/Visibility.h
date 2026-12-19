@@ -66,6 +66,9 @@ struct VisibilityResult
     std::vector<const TextMeshInstance*> m_visibleTextMeshInstances;
 
 #ifdef ENABLE_ADVANCED_RENDERING
+    bool m_hasDirectionalShadow = false;
+    Camera m_shadowCamera;
+    InstanceCollection m_shadowCasters;
     bool m_anyWaterVisible = false;
     std::vector<VisibleWaterLevel> m_visibleWater;
     VisibleWaterLevel& CreateWaterReceiver(bool useReflection, float waterHeight);

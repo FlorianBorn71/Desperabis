@@ -78,6 +78,8 @@ int main(int argc, char** argv)
 		std::vector<std::string> outFiles;
         listOfFiles.push_back(csoPath / "StandardGeometry_VS.cso"); outFiles.push_back("StandardGeometry_VS.cso");
         listOfFiles.push_back(csoPath / "StandardGeometry_PS.cso"); outFiles.push_back("StandardGeometry_PS.cso");
+        listOfFiles.push_back(csoPath / "ShadowDepth_VS.cso"); outFiles.push_back("ShadowDepth_VS.cso");
+        listOfFiles.push_back(csoPath / "ShadowDepth_PS.cso"); outFiles.push_back("ShadowDepth_PS.cso");
         listOfFiles.push_back(csoPath / "Text_VS.cso"); outFiles.push_back("Text_VS.cso");
         listOfFiles.push_back(csoPath / "Text_PS.cso"); outFiles.push_back("Text_PS.cso");
         listOfFiles.push_back(csoPath / "DistortedSphere_PS.cso"); outFiles.push_back("DistortedSphere_PS.cso");

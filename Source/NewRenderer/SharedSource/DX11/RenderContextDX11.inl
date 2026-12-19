@@ -119,6 +119,7 @@ void RenderContextDX11::RenderInstance(const RenderableInstance* instance, Trans
         {
             continue;
         }
+        if (PASSTYPE == GeometryPassType::DirectionalShadow && material.m_distortedSphere) { continue; }
         if (PASSTYPE != GeometryPassType::MirrorReceiver)
         {
             Texture* tex = material.m_texture;

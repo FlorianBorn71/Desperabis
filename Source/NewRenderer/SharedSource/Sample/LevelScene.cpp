@@ -10,6 +10,7 @@
 #include <GamePlay/GamePlay.h>
 #include <stdexcept>
 #include <Renderer/LightSource.h>
+#include <Renderer/RenderingSettings.h>
 #include <cmath>
 
 class ElectricTipLight final : public LightSource
@@ -99,6 +100,34 @@ void LevelScene::SetSkyEnabled(bool enabled)
         if (instance->HasSkyMaterials()) { instance->SetVisible(instance == m_revealSkyInstance ? reveal : enabled); }
     }
     m_skyVisible = enabled || reveal;
+}
+
+void LevelScene::ConfigureDirectionalShadows(RenderingSettings& settings) const
+{
+    if (!m_level) { throw std::logic_error("Directional shadow defaults require a loaded level."); }
+    settings.directionalShadows = true;
+    ApplyDirectionalShadowPolicy(settings, true, false);
+    settings.shadowSunDirection = RenderingSettings{}.shadowSunDirection;
+    if (!settings.directionalShadows) { return; }
+    for (const auto& object : m_level->GetRawGameObjects())
+    {
+        const GamePlay::PropertyAccessorBase properties(object);
+        if (properties.GetBehaviorType() != GamePlay::BehaviorType::Moon ||
+            properties.GetHealth() <= 0 || properties.IsRenderSuppressed() ||
+            properties.GetDisplayType() == GamePlay::DisplayType::Hidden) { continue; }
+        auto direction = GamePlay::GetCelestialPosition(object);
+        direction.Set(direction.GetX(), direction.GetY() * 2.f, direction.GetZ());
+        direction.Normalize();
+        settings.shadowSunDirection = {direction.GetX(), direction.GetY(), direction.GetZ()};
+        break;
+    }
+}
+
+void LevelScene::ApplyDirectionalShadowPolicy(RenderingSettings& settings, bool enabled, bool indoors) const
+{
+    if (!m_level) { throw std::logic_error("Directional shadow policy requires a loaded level."); }
+    settings.directionalShadows = settings.directionalShadows && enabled && !indoors && m_levelIndex != 33 &&
+        m_level->GetLevelInfo().m_skyTexture != nullptr;
 }
 
 void LevelScene::FlashLight(const Vector& position, const Color4& color, float fadeInSeconds, float fadeOutSeconds, float radius)

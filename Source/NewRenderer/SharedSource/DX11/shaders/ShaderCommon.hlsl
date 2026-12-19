@@ -81,6 +81,12 @@ cbuffer WaterShaderConstants : register(b6)
     float4 WaterUv2Scroll;
 };
 
+cbuffer ShadowShaderConstants : register(b7)
+{
+    matrix WorldToShadow;
+    float4 ShadowParameters; // darkness, inverse map size, depth bias, unused
+    float4 ShadowSunDirection;
+};
 
 // Per-vertex data used as input to the vertex shader.
 struct VertexShaderInput
@@ -120,6 +126,8 @@ struct PixelShaderInput
 // texture
 Texture2D baseTexture : register(t0);
 Texture2D lightmap : register(t1);
+Texture2D<float> directionalShadowMap : register(t3);
+SamplerComparisonState shadowSampler : register(s2);
 //Texture2D tex3 : register(t2);
 SamplerState defaultSampler : register(s0);
 SamplerState samplerRT : register(s1); // clamped
@@ -361,6 +369,9 @@ PixelShaderInput vs_main(VertexShaderInput In)
     // Clip against geometric near depth, not the biased/clamped depth-buffer value.
     Out.nearClipDistance = Out.position.z;
     float depthOffset = DepthOffset + In.sortingDepthOffset;
+#ifdef SHADOW_PASS
+    depthOffset = 0; // Presentation-only depth offsets must not move shadow casters.
+#endif
     if (depthOffset != 0)
     {
         // Change only depth, preserving screen placement, fog and lighting coordinates.
@@ -505,6 +516,52 @@ PixelShaderInput_Flames vs_main_flames(VertexShaderInput In)
 
 #ifdef IS_PIXEL_SHADER
 
+#ifdef SHADOW_PASS
+void ps_main_shadow(PixelShaderInput input)
+{
+    clip(baseTexture.Sample(defaultSampler, input.uv0).a - AlphaCutoff);
+}
+#endif
+
+float3 DirectionalShadowFactor(float3 worldPosition, float3 worldNormal)
+{
+    if (ShadowParameters.x <= 0) { return 1; }
+    float normalLengthSquared = dot(worldNormal, worldNormal);
+    float3 normal = normalLengthSquared > 1e-12 ? worldNormal * rsqrt(normalLengthSquared) : 0;
+    // Native normals point inward, so this is the cosine lobe facing away from the sun.
+    float normalShadow = saturate(dot(normal, ShadowSunDirection.xyz));
+    float3 shadowAttenuation = ShadowParameters.x * float3(1, 0.98, 0.95);
+    float4 projected = mul(float4(worldPosition, 1), WorldToShadow);
+    float3 position = projected.xyz / projected.w;
+    float2 uv = position.xy * float2(0.5, -0.5) + 0.5;
+    float3 dx = ddx(float3(uv, position.z));
+    float3 dy = ddy(float3(uv, position.z));
+    float determinant = dx.x * dy.y - dx.y * dy.x;
+    float2 depthGradient = 0;
+    if (abs(determinant) > 1e-12)
+    {
+        depthGradient = float2(dx.z * dy.y - dy.z * dx.y, dy.z * dx.x - dx.z * dy.x) / determinant;
+    }
+    // Compare each tap against the receiver plane instead of detaching the whole shadow with raster bias.
+    float bias = ShadowParameters.z + dot(abs(depthGradient), float2(1, 1)) * ShadowParameters.y;
+    if (any(uv <= 0) || any(uv >= 1) || position.z <= 0 || position.z >= 1)
+    {
+        return 1 - shadowAttenuation * normalShadow;
+    }
+    float visibility = 0;
+    [unroll] for (int y = -1; y <= 1; ++y)
+    {
+        [unroll] for (int x = -1; x <= 1; ++x)
+        {
+            float2 offset = float2(x, y) * ShadowParameters.y;
+            visibility += directionalShadowMap.SampleCmpLevelZero(shadowSampler,
+                uv + offset, position.z + dot(depthGradient, offset) - bias);
+        }
+    }
+    float edgeFade = saturate(min(min(uv.x, uv.y), min(1 - uv.x, 1 - uv.y)) * 20);
+    return 1 - shadowAttenuation * max(normalShadow, edgeFade * (1 - visibility / 9));
+}
+
 #ifdef ENABLE_ADVANCED_RENDERING
 float3 DynamicLightingColor(float3 worldPos, float3 worldNormal, float3 lightmapColor,
     float reflectivity, uint cameraId, out float3 specularColor)
@@ -566,6 +623,12 @@ float4 ps_main(PixelShaderInput input) : SV_TARGET
         //finalColor.xyz = DynamicLightingColor(input.worldPosition.xyz, input.normal, float3(0,0,0)) * 4;
 #endif
     }
+#ifdef ENABLE_ADVANCED_RENDERING
+    if (ApplyLighting > 0.0f)
+    {
+        finalColor.xyz *= DirectionalShadowFactor(input.worldPosition.xyz, input.normal);
+    }
+#endif
     if (ApplyLighting > 0.0f || FogOnUnlit > 0.0f)
     {
         finalColor.xyz = ApplyFog(finalColor.xyz, input.worldPosition.w);

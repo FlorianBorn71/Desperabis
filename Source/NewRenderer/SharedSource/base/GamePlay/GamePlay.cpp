@@ -567,15 +567,19 @@ namespace GamePlay
     }
 
 
-	void ConvertToMoon(RenderableInstance& inst, const RawGameObject& rawGo)
+	Vector GetCelestialPosition(const RawGameObject& rawGo)
 	{
         float winX = (float)rawGo.m_rawShorts[14];
 		float winY = (float)rawGo.m_rawShorts[15] / 130.f; // tweaked, probably 10*skytex.height, which is 130 or 160
         float h = winY * SkyVerticalScale + SkyVerticalOffset;
         float angle = winX / 3180.f * Math::Pi; // tweaked, probably 10*skytex.width
         angle += SkyRotationOffset - 0.03f; // compensate a bit for alignment
-		Vector pos(-cosf(angle) * DespRelativeScaling, h * DespRelativeScaling, -sin(angle) * DespRelativeScaling);
-        inst.SetTranslation(pos);
+		return Vector(-cosf(angle) * DespRelativeScaling, h * DespRelativeScaling, -sin(angle) * DespRelativeScaling);
+	}
+
+	void ConvertToMoon(RenderableInstance& inst, const RawGameObject& rawGo)
+	{
+        inst.SetTranslation(GetCelestialPosition(rawGo));
 
 		std::vector<DrawCallMaterial>& materials = inst.GetOrCreateMaterialOverrides();
 		assert(materials.size() == 1);

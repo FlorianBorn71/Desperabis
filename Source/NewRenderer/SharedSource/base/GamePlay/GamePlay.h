@@ -348,6 +348,7 @@ namespace GamePlay
 	std::wstring GameObjectToRawCpp(const RawGameObject& obj);
     FUTURE(void) CreateObjectBehavior(Scene& scene, GameObject& go, RawGameObject& rawGo);
     std::shared_ptr<LevelGameObject> CreateGameObject(Scene& scene, RawGameObject& rawGO);
+    Vector GetCelestialPosition(const RawGameObject& rawGo);
     void ConvertToMoon(RenderableInstance& inst, const RawGameObject& rawGo);
 
 

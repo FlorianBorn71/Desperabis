@@ -27,7 +27,7 @@ I explored the following options:
    }
    ```
 
-   Valid-looking syntax, but not much explanation. Apparently, `iVar1` is doing something important. Recovering what all those offsets and functions mean is still a lot of manual work, especially where gameplay logic and direct graphics-memory access are intertwined. This attempt was before AI coding assistants became commonplace.
+   Valid-looking syntax, but not much explanation. Apparently, `iVar1` is the base pointer to each game object inside the update loop. Recovering what all those offsets and functions mean is still a lot of manual work, especially where gameplay logic and direct graphics-memory access are intertwined. This attempt was before AI coding assistants became commonplace.
 
 2. **Run the game in a custom version of DOSBox.**
    I checked out the DOSBox source code and modified it to send game-object states to a separate process. The new renderer sat at the other end, listened for changes and translated them into its own representation. This worked in principle, but shipping a modified DOSBox alongside the renderer wasn't the standalone port I had in mind.
