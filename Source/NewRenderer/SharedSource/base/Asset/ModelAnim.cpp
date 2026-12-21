@@ -45,6 +45,7 @@ void ModelAnim::Read(AssetStream& s)
         {L"VEKT\\VEKT20.3DA", 3, 4, 2.f, 0.f, 22},
         {L"VEKT\\VEKT20.3DA", 3, 4, 2.f, 0.f, 23},
         {L"VEKT\\VEKT20.3DA", 3, 4, 2.f, 0.f, 24},
+        {L"VEKT\\VEKT29.3DA", 2, 0, 0.02f}, // Priority 2/3 stones clear their coplanar paving.
         {L"VEKT\\VEKT30.3DA", 2, 2, 0.f}, // Table supporting the foil and code book.
         {L"VEKT\\VEKT57.3DA", 2, 2, 0.002f, 1.f}, // Clock hands clear the coplanar dial.
         {L"VEKT\\VEKT57.3DA", 2, 3, 0.002f, 1.f},
@@ -106,6 +107,12 @@ void ModelAnim::Read(AssetStream& s)
 
             m.Read(s, context);
             GeometryUtils::Convert(m, conversion);
+            for (auto& draw : m.m_drawCalls)
+            {
+                if (draw.m_material.m_transparencyType != TransparencyMode::Water) { continue; }
+                draw.m_material.m_depthOffset = 0.5f * DespToFloat;
+                draw.m_material.ComputeHash();
+            }
             if (s.GetSourceFilename() == L"VEKT\\VEKT71.3DA")
             {
                 for (auto& draw : m.m_drawCalls)

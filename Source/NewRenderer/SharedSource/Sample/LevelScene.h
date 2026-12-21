@@ -8,6 +8,7 @@
 class PlayerLight;
 
 class ElectricTipLight;
+struct RenderingSettings;
 
 class LevelScene : public Scene 
 {
@@ -33,6 +34,8 @@ public:
     void SetHeldTorchLight(bool burning, const Vector& tip);
     void SetSkyEnabled(bool enabled);
     bool IsSkyVisible() const { return m_skyVisible; }
+    void ConfigureDirectionalShadows(RenderingSettings& settings) const;
+    void ApplyDirectionalShadowPolicy(RenderingSettings& settings, bool enabled, bool indoors) const;
 
 public:
     int m_levelIndex = 0;

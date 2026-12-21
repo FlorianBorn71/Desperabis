@@ -4,6 +4,7 @@
 #include <Asset/Level.h>
 #include <Renderer/Renderer.h>
 #include <Renderer/Renderable.h>
+#include <Renderer/RenderingSettings.h>
 #include <Scene/Scene.h>
 #include <algorithm>
 #include <cmath>
@@ -108,6 +109,9 @@ void LightningPresentation::Show(Scene& scene, const Desperabis::LightningFlash&
     light->SetRadius(3000.f * DespToFloat);
     light->SetColor({210, 230, 255, 255}, 60.f);
     light->SetCoronaSize(0.f);
+    auto direction = light->GetPosition() - camera.GetCameraPosition();
+    direction.Normalize();
+    m_shadowDirection = Vector3{direction.GetX(), direction.GetY(), direction.GetZ()};
     m_scene = &scene;
     m_models.insert(m_models.end(), models.begin(), models.end());
     m_instances.insert(m_instances.end(), instances.begin(), instances.end());
@@ -131,5 +135,11 @@ void LightningPresentation::Hide()
     m_instances.clear();
     m_models.clear();
     m_lights.clear();
+    m_shadowDirection.reset();
     m_scene = nullptr;
+}
+
+void LightningPresentation::ApplyShadowDirection(RenderingSettings& settings) const
+{
+    if (settings.directionalShadows && m_shadowDirection) { settings.shadowSunDirection = *m_shadowDirection; }
 }

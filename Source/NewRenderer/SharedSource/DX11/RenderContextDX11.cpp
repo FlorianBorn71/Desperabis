@@ -76,6 +76,10 @@ void RenderContextDX11::RenderHudGeometry()
 
 void RenderContextDX11::SetBlendState(TransparencyMode mode)
 {
+#ifdef ENABLE_ADVANCED_RENDERING
+    m_rendererDX11.SetDirectionalShadowSampling(m_settings.directionalShadows &&
+        m_renderTargetPass == RenderTargetPassType::MainView && mode == TransparencyMode::Opaque);
+#endif
     // blend mode:
     assert(m_rendererDX11.m_blendState[(int)mode].Get() != nullptr);
     m_d3dContext->OMSetBlendState(m_rendererDX11.m_blendState[(int)mode].Get(), nullptr, 0xFFFFFFFFu);
@@ -468,6 +472,10 @@ void RenderContextDX11::RenderDistortedSphere(const RenderableInstance& instance
     m_d3dContext->PSSetSamplers(1, 1, previousSampler.GetAddressOf());
     m_d3dContext->OMSetBlendState(previousBlend.Get(), blendFactor, sampleMask);
     m_d3dContext->OMSetDepthStencilState(previousDepth.Get(), stencilReference);
+#ifdef ENABLE_ADVANCED_RENDERING
+    m_rendererDX11.SetDirectionalShadowSampling(m_settings.directionalShadows &&
+        m_renderTargetPass == RenderTargetPassType::MainView && material.m_transparencyType == TransparencyMode::Opaque);
+#endif
 }
 
 void RenderContextDX11::PrepareWaterRendering(const VisibilityResult::VisibleWaterLevel& water)

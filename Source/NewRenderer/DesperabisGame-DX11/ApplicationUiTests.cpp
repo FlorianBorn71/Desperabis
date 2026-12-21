@@ -400,6 +400,383 @@ namespace
         }
     };
 
+    void CheckDirectionalShadows(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
+    {
+        class ShadowScene final : public Scene
+        {
+        public:
+            FUTURE(void) CreateScene() override { m_sceneReady = true; CO_RETURN; }
+        } scene;
+        FORCE_WAIT(scene.CreateScene());
+        const auto quad = [&](float halfSize, const Vector* normal = nullptr)
+        {
+            ModelLoadingContext input;
+            input.m_vertexPos = {{-halfSize,0,-halfSize}, {halfSize,0,-halfSize},
+                {halfSize,0,halfSize}, {-halfSize,0,halfSize}};
+            input.m_polygons = {{3,200,1,2,3,0}, {3,200,1,3,4,0}};
+            auto model = std::make_shared<Model>();
+            model->m_numPositions = 4;
+            model->m_numPolygons = 2;
+            ModelConversionContext conversion(input);
+            GeometryUtils::Convert(*model, conversion);
+            for (auto& vertex : conversion.m_vertices)
+            {
+                vertex.Color = {200,200,200,0};
+                if (normal) { vertex.Normal = *normal; }
+            }
+            model->m_runtime = renderer.CreateModelBuffers(conversion);
+            return model;
+        };
+        const auto floorModel = quad(4.f), casterModel = quad(0.4f);
+        auto floor = std::make_shared<RenderableInstance>(floorModel.get());
+        auto caster = std::make_shared<RenderableInstance>(casterModel.get());
+        caster->SetTranslation(Vector(3,3,0));
+        scene.AddRenderableInstance(floor);
+        scene.AddRenderableInstance(caster);
+        auto lightmap = std::make_shared<Texture>();
+        lightmap->CreatePlainWhite();
+        lightmap->m_atlasData = {0,0,0.5f,0.5f};
+        scene.SetLightmap(lightmap);
+        Target image(device, 128, 128);
+        renderer.ReInitialize(image.colorView.Get(), image.depthView.Get(), image.viewport);
+        Camera camera;
+        Matrix4 view, projection;
+        view.m_matrix = XMMatrixLookAtRH(XMVectorSet(0,6,0,1), XMVectorSet(0,0,0,1), XMVectorSet(0,0,-1,0));
+        projection.m_matrix = XMMatrixOrthographicRH(4,4,0.1f,20);
+        camera.SetViewMatrix(view);
+        camera.SetProjectionMatrix(projection);
+        RenderingSettings settings;
+        settings.fullbrightRendering = true;
+        settings.useFog = settings.dynamicLights = settings.renderCoronas = settings.gridVisibility = false;
+        settings.shadowRange = 10.f;
+        settings.shadowSunDirection = {1,1,0};
+        settings.shadowDarkness = 0.6f;
+        VisibilityResult visible;
+        ProfilingStats stats;
+        DefaultVisibilityContext visibility;
+        const auto render = [&]
+        {
+            visibility.ComputeResultFor(&camera, &scene, visible, settings, VisibilitySettings{}, stats);
+            const float black[]{0,0,0,1};
+            context->ClearRenderTargetView(image.colorView.Get(), black);
+            context->ClearDepthStencilView(image.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+            renderer.RenderSceneElements(visible, settings, stats);
+            return image.Pixels(device, context);
+        };
+        const auto baseline = render();
+        Check(visible.m_shadowCasters.empty() && !visible.m_hasDirectionalShadow,
+            "Disabled shadows must not collect casters.");
+        settings.directionalShadows = true;
+        bool weaponUnshadowed = false;
+        renderer.SetWeaponDraw([&](const VisibilityResult&, const RenderingSettings&, ProfilingStats&)
+        {
+            ComPtr<ID3D11Buffer> buffer;
+            context->PSGetConstantBuffers(7, 1, &buffer);
+            const auto constants = ReadBuffer<float>(device, context, buffer.Get());
+            weaponUnshadowed = constants.size() >= 24 && constants[16] == 0.f;
+        });
+        const auto shadowed = render();
+        Check(weaponUnshadowed, "World shadows must be disabled before the first-person weapon callback.");
+        Check(visible.m_shadowCasters.size() == 2 &&
+            std::none_of(visible.m_visibleInstances.m_opaqueInstances.begin(),
+                visible.m_visibleInstances.m_opaqueInstances.end(),
+                [&](const auto& entry) { return entry.m_instance == caster.get(); }),
+            "A caster outside the view must still enter the light-view caster list.");
+        const auto center = 64 * image.width + 64;
+        const int base = baseline[center] & 255, dark = shadowed[center] & 255;
+        int changed = 0;
+        for (std::size_t i = 0; i < baseline.size(); ++i) { changed += baseline[i] != shadowed[i]; }
+        Check(base > 150 && std::abs(dark - base * 0.4f) <= 3 && changed > 200,
+            "The off-screen caster must darken actual receiver pixels by the requested amount.");
+        Check((shadowed[center] >> 16 & 255) > (shadowed[center] >> 8 & 255) &&
+            (shadowed[center] >> 8 & 255) > (shadowed[center] & 255) &&
+            (shadowed[center] >> 16 & 255) - (shadowed[center] & 255) < 10,
+            "Shadows must carry only a subtle blue skylight tint.");
+        for (auto& material : floor->GetOrCreateMaterialOverrides())
+        {
+            material.m_applyLighting = false;
+            material.ComputeHash();
+        }
+        Check(render() == baseline, "Fullbright materials must receive neither mapped nor normal-based shadows.");
+        floor->m_materialOverride.clear();
+        settings.shadowDarkness = 0.3f;
+        const auto brighter = render();
+        Check(std::abs(static_cast<int>(brighter[center] & 255) - base * 0.7f) <= 3,
+            "Shadow darkness must continuously control the world-pixel multiplier.");
+        settings.shadowDarkness = 0.f;
+        Check(render() == baseline, "Zero shadow darkness must preserve the unshadowed image exactly.");
+        settings.shadowDarkness = 0.6f;
+        settings.shadowSunDirection = {-1,1,0};
+        const auto rotated = render();
+        Check(rotated == baseline, "Rotating the sun must move the off-screen caster's shadow off the receiver.");
+        settings.shadowSunDirection = {0,1,0};
+        Check(render() == baseline, "A vertical sun must use a stable, nondegenerate light-view basis.");
+        for (const float elevation : {0.1f, 10.f})
+        {
+            settings.shadowSunDirection = {-1,elevation,0};
+            Check(render() == baseline, "Low and high sun angles must not introduce planar self-shadowing.");
+        }
+        settings.shadowSunDirection = {1,1,0};
+
+        const auto wallModel = quad(0.8f);
+        caster->SetRenderable(wallModel.get());
+        caster->SetTransform(Vector(0,0.8f,0), Vector(0,0,Math::Pi * 0.5f));
+        caster->ComputeTransparencyMask();
+        const auto contact = render();
+        const auto contactPixel = 64 * image.width + 63;
+        Check((contact[contactPixel] & 255) < base * 0.7f,
+            "A wall touching the ground must cast shadow within one receiver pixel of its base, without a bright gap.");
+        const float normalBias = settings.shadowDepthBias;
+        settings.shadowDepthBias = 0.02f;
+        const auto detached = render();
+        Check((detached[contactPixel] & 255) > (contact[contactPixel] & 255) + 20,
+            "The configurable depth bias must control contact separation.");
+        settings.shadowDepthBias = normalBias;
+        caster->SetRenderable(casterModel.get());
+        caster->SetTransform(Vector(3,3,0), Vector(0,0,0));
+        caster->ComputeTransparencyMask();
+
+        ComPtr<ID3D11RasterizerState> previousRasterizer, backCull, frontCull;
+        context->RSGetState(&previousRasterizer);
+        CD3D11_RASTERIZER_DESC rasterizer(D3D11_DEFAULT);
+        CheckHr(device->CreateRasterizerState(&rasterizer, &backCull));
+        rasterizer.CullMode = D3D11_CULL_FRONT;
+        CheckHr(device->CreateRasterizerState(&rasterizer, &frontCull));
+        const auto sprite = GeometryUtils::CreateSpriteMesh(false);
+        const auto billboard = GeometryUtils::CreateCameraBillboardQuadMesh(0.8f,0.8f);
+        for (const auto& model : {sprite, billboard})
+        {
+            caster->SetRenderable(model.get());
+            caster->m_materialOverride.clear();
+            caster->m_uniformScale = model == sprite ? 0.8f / (64.f * DespSpriteToFloat) : 1.f;
+            caster->SetTranslation(Vector(3,3,0));
+            for (auto& material : caster->GetOrCreateMaterialOverrides())
+            {
+                material.m_texture = AssetManager::Instance().GetPlainWhiteTexture();
+                material.ComputeHash();
+            }
+            caster->ComputeTransparencyMask();
+            context->RSSetState(backCull.Get());
+            const auto withBillboard = render();
+            Check((withBillboard[center] & 255) < base * 0.6f,
+                "Single-sided sprites and camera-billboard primitives must cast visible shadows with normal back-face culling.");
+            ComPtr<ID3D11RasterizerState> after;
+            context->RSGetState(&after);
+            Check(after == backCull, "The shadow pass must restore the caller's rasterizer state.");
+            context->RSSetState(frontCull.Get());
+            caster->SetVisible(false);
+            const auto withoutBillboard = render();
+            caster->SetVisible(true);
+            Check(render() == withoutBillboard,
+                "The shadow pass must preserve the caller's culling choice, not silently flip it.");
+        }
+        context->RSSetState(previousRasterizer.Get());
+        caster->SetRenderable(casterModel.get());
+        caster->m_materialOverride.clear();
+        caster->m_uniformScale = 1.f;
+        caster->SetTranslation(Vector(3,3,0));
+        caster->ComputeTransparencyMask();
+
+        caster->SetVisible(false);
+        floor->SetTransform(Vector(0,0,0), Vector(0,0,Math::Pi * 0.5f));
+        Matrix4 wallView;
+        wallView.m_matrix = XMMatrixLookAtRH(XMVectorSet(-6,0,0,1), XMVectorSet(0,0,0,1), XMVectorSet(0,1,0,0));
+        camera.SetViewMatrix(wallView);
+        settings.shadowSunDirection = {1,0,0};
+        Check(std::abs(static_cast<int>(render()[center] & 255) - base * 0.4f) <= 3,
+            "A generated building-wall normal facing directly away from the sun must receive maximum darkness.");
+        settings.shadowSunDirection = {-1,0,0};
+        Check((render()[center] & 255) == base,
+            "Rotating the sun onto a generated wall's front must remove negative directional darkening.");
+        settings.shadowSunDirection = {1,1,0};
+        Check(std::abs(static_cast<int>(render()[center] & 255) - base * (1.f - 0.6f / std::sqrt(2.f))) <= 3,
+            "Generated wall normals must retain cosine-weighted darkness at oblique sun angles.");
+        floor->SetTransform(Vector(0,0,0), Vector(0,0,0));
+        camera.SetViewMatrix(view);
+        const Vector awayNormal(0,5,0,0);
+        const auto awayFloor = quad(4.f, &awayNormal);
+        floor->SetRenderable(awayFloor.get());
+        floor->ComputeTransparencyMask();
+        caster->SetVisible(false);
+        settings.shadowSunDirection = {0,1,0};
+        const auto away = render();
+        Check(std::abs(static_cast<int>(away[center] & 255) - base * 0.4f) <= 3,
+            "Normals facing directly away from the sun must receive full darkening without an occluder.");
+        settings.shadowSunDirection = {0,7,0};
+        Check(render() == away, "Normal-based shadow strength must not depend on sun direction length.");
+        settings.shadowSunDirection = {1,1,0};
+        const auto angledAway = render();
+        Check(std::abs(static_cast<int>(angledAway[center] & 255) - base * (1.f - 0.6f / std::sqrt(2.f))) <= 3,
+            "Unoccluded back-facing normals must darken by their normalized cosine, not a binary or inverted lighting term.");
+        settings.shadowSunDirection = {1,0,0};
+        Check(render() == baseline, "Normals perpendicular to the sun must not receive negative directional lighting.");
+        settings.shadowSunDirection = {0,-1,0};
+        Check(render() == baseline, "Sun-facing normals must remain unchanged when not occluded.");
+        settings.shadowSunDirection = {1,1,0};
+        const float normalRange = settings.shadowRange;
+        settings.shadowRange = 0.1f;
+        Check(std::abs(static_cast<int>(render()[center] & 255) - static_cast<int>(angledAway[center] & 255)) <= 1,
+            "Normal-based darkening must continue outside shadow-map coverage.");
+        settings.shadowRange = normalRange;
+        caster->SetVisible(true);
+        Check(std::abs(static_cast<int>(render()[center] & 255) - base * 0.4f) <= 3,
+            "Map occlusion must override partial normal darkening without stacking past full shadow strength.");
+        settings.shadowDarkness = 0.f;
+        Check(render() == baseline, "Zero darkness must disable both map and normal-based darkening.");
+        settings.shadowDarkness = 0.6f;
+        settings.directionalShadows = false;
+        Check(render() == baseline, "Disabling directional shadows must also disable normal-based darkening.");
+        settings.directionalShadows = true;
+        floor->SetRenderable(floorModel.get());
+        floor->ComputeTransparencyMask();
+
+        Texture transparent;
+        transparent.CreatePlainColor({255,255,255,0});
+        auto& materials = caster->GetOrCreateMaterialOverrides();
+        for (auto& material : materials)
+        {
+            material.m_texture = &transparent;
+            material.m_useAlphaTest = true;
+            material.ComputeHash();
+        }
+        Check(render() == baseline, "Alpha-tested holes must not cast solid silhouettes.");
+        caster->m_materialOverride.clear();
+        caster->m_renderOrder = RenderOrder::Scissored;
+        Check(render() == baseline && visible.m_shadowCasters.size() == 1,
+            "Reveal-only geometry must not cast a globally visible shadow.");
+        caster->m_renderOrder = RenderOrder::Normal;
+        caster->m_foreground = true;
+        render();
+        Check(visible.m_shadowCasters.size() == 1, "Foreground geometry must never enter the shadow map.");
+        caster->m_foreground = false;
+        caster->SetVisible(false);
+        Check(render() == baseline, "Removing a caster must clear its old shadow on the next frame.");
+        caster->SetVisible(true);
+        settings.directionalShadows = false;
+        Check(render() == baseline && visible.m_shadowCasters.empty(),
+            "Toggling shadows off must clear both caster visibility and GPU shadow sampling.");
+        settings.directionalShadows = true;
+        settings.shadowDepthBias = -1.f;
+        bool rejectedBias = false;
+        try { render(); }
+        catch (const std::invalid_argument&) { rejectedBias = true; }
+        Check(rejectedBias, "Negative shadow comparison bias must be rejected explicitly.");
+        settings.shadowDepthBias = normalBias;
+        settings.shadowSunDirection = {0,0,0};
+        bool rejected = false;
+        try { render(); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        Check(rejected, "Zero-length sun directions must be rejected explicitly.");
+        std::cout << "Directional shadows: off-screen caster, " << changed <<
+            " changed pixels, negative directional lighting, wall contact, adjustable bias, sprite/billboard culling, darkness, rotation, vertical sun, alpha holes, exclusions and toggle cleanup passed.\n";
+
+        bool testedIndoor = false, testedCelestial = false, testedFallback = false;
+        for (const int number : {30,19,24,36,32,33})
+        {
+            const auto* original = FORCE_GET(AssetManager::Instance().LoadLevel(number));
+            auto isolated = std::make_shared<Level>();
+            FORCE_WAIT(isolated->Load(number, original->GetLevelInfo()));
+            LevelScene world(number, isolated);
+            world.m_createMapIcons = false;
+            FORCE_WAIT(world.CreateScene());
+            settings = RenderingSettings{};
+            settings.directionalShadows = true;
+            settings.shadowSunDirection = {-1,-1,-1};
+            world.ConfigureDirectionalShadows(settings);
+            const bool outdoor = settings.directionalShadows;
+            Check(outdoor == (number != 33 && world.m_level->GetLevelInfo().m_skyTexture != nullptr),
+                "Per-level shadow defaults must follow the sky heuristic but exclude the indoor level-33 staircase.");
+            bool foundCelestial = false;
+            if (outdoor)
+            {
+                for (const auto& object : world.m_level->GetRawGameObjects())
+                {
+                    const GamePlay::PropertyAccessorBase properties(object);
+                    if (properties.GetBehaviorType() != GamePlay::BehaviorType::Moon ||
+                        properties.GetHealth() <= 0 || properties.IsRenderSuppressed() ||
+                        properties.GetDisplayType() == GamePlay::DisplayType::Hidden) { continue; }
+                    auto instance = std::make_shared<RenderableInstance>();
+                    auto raw = object;
+                    world.m_level->ApplyRenderProperties(instance, raw);
+                    Check(instance->IsValid(), "The authored celestial shadow source must have a renderable sprite.");
+                    GamePlay::ConvertToMoon(*instance, object);
+                    auto direction = instance->GetTransform().GetTranslation();
+                    direction.Set(direction.GetX(), direction.GetY() * 2.f, direction.GetZ());
+                    direction.Normalize();
+                    Check(std::abs(settings.shadowSunDirection.x - direction.GetX()) < 1e-5f &&
+                        std::abs(settings.shadowSunDirection.y - direction.GetY()) < 1e-5f &&
+                        std::abs(settings.shadowSunDirection.z - direction.GetZ()) < 1e-5f,
+                        "Shadow direction must preserve celestial azimuth while doubling its height before normalization.");
+                    foundCelestial = testedCelestial = true;
+                    break;
+                }
+            }
+            if (!foundCelestial)
+            {
+                const auto fallback = RenderingSettings{}.shadowSunDirection;
+                Check(settings.shadowSunDirection.x == fallback.x && settings.shadowSunDirection.y == fallback.y &&
+                    settings.shadowSunDirection.z == fallback.z,
+                    "A level without a visible sun/moon must reset stale direction to the diagonal fallback.");
+                testedFallback |= outdoor;
+            }
+            testedIndoor |= !outdoor;
+            projection.CreateProjection(1.f, Math::Pi / 3.f, 0.01f, 500.f);
+            camera.SetProjectionMatrix(projection);
+            int changedWorldPixels = 0;
+            std::size_t casterCount = 0;
+            for (int heading = 0; heading < 4; ++heading)
+            {
+                const float yaw = heading * Math::Pi * 0.5f;
+                const Vector backward(std::sin(yaw), 0, std::cos(yaw), 0);
+                Matrix4 transform;
+                transform.Create(world.GetInitialPosition(), Vector(0,1,0,0).GetCross(backward),
+                    Vector(0,1,0,0), backward);
+                camera.SetCameraTransformMatrix(transform);
+                const auto renderWorld = [&]
+                {
+                    visibility.ComputeResultFor(&camera, &world, visible, settings, VisibilitySettings{}, stats);
+                    const float black[]{0,0,0,1};
+                    context->ClearRenderTargetView(image.colorView.Get(), black);
+                    context->ClearDepthStencilView(image.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+                    renderer.RenderSceneElements(visible, settings, stats);
+                    return image.Pixels(device, context);
+                };
+                settings.directionalShadows = false;
+                const auto unshadowed = renderWorld();
+                settings.directionalShadows = true;
+                world.ApplyDirectionalShadowPolicy(settings, true, false);
+                const auto withShadows = renderWorld();
+                casterCount = (std::max)(casterCount, visible.m_shadowCasters.size());
+                for (std::size_t i = 0; i < unshadowed.size(); ++i)
+                {
+                    changedWorldPixels += unshadowed[i] != withShadows[i];
+                }
+                settings.directionalShadows = true;
+                world.ApplyDirectionalShadowPolicy(settings, true, true);
+                Check(renderWorld() == unshadowed && visible.m_shadowCasters.empty(),
+                    "Teleporting indoors must suppress map and normal shadows even when the debug toggle is on.");
+                settings.directionalShadows = true;
+                world.ApplyDirectionalShadowPolicy(settings, false, false);
+                Check(renderWorld() == unshadowed && visible.m_shadowCasters.empty(),
+                    "The saved Shadows off preference must suppress all world shadow work outdoors too.");
+            }
+            std::cout << "Directional shadows level " << number << ": " << casterCount <<
+                " casters, " << changedWorldPixels << " changed pixels across four views.\n";
+            if (outdoor)
+            {
+                Check(casterCount > 0 && changedWorldPixels > 50,
+                    "Directional shadows must affect real outdoor level pixels, not only synthetic fixtures.");
+            }
+            else
+            {
+                Check(casterCount == 0 && changedWorldPixels == 0,
+                    "Indoor levels must collect no shadow casters and retain their original lighting.");
+            }
+        }
+        Check(testedIndoor && testedCelestial && testedFallback,
+            "Level shadow fixtures must cover indoor suppression, celestial alignment and outdoor fallback.");
+    }
+
     void CheckPrimitiveSortingDepth(RendererDX11& renderer, ID3D11Device3* device, ID3D11DeviceContext3* context)
     {
         Check(Model{}.m_sortingDepthBiasScale == 0.00002f,
@@ -636,6 +1013,89 @@ namespace
             "unsigned 13/15, projected depth and unchanged perspective/orthographic near clipping passed.\n";
     }
 
+    void CheckGroundTileLoading()
+    {
+        const auto read = [](const std::vector<VertexPositionI16>& positions,
+            const std::vector<ModelPolygon>& polygons, ModelLoadingContext& input)
+        {
+            const auto polygonOffset = 4 + positions.size() * sizeof(VertexPositionI16);
+            std::vector<byte> bytes(polygonOffset + polygons.size() * sizeof(ModelPolygon), 0);
+            const auto count = static_cast<uint16_t>(positions.size());
+            const auto polygonCount = static_cast<uint16_t>(polygons.size());
+            std::memcpy(bytes.data(), &count, sizeof(count));
+            std::memcpy(bytes.data() + 2, &polygonCount, sizeof(polygonCount));
+            std::memcpy(bytes.data() + 4, positions.data(), positions.size() * sizeof(VertexPositionI16));
+            std::memcpy(bytes.data() + polygonOffset, polygons.data(), polygons.size() * sizeof(ModelPolygon));
+            AssetStream stream(bytes);
+            Model model;
+            model.Read(stream, input);
+            return model;
+        };
+        for (const short height : {-20, 0, 20})
+        {
+            ModelLoadingContext input;
+            input.m_vertexPos.push_back({1,2,3,1});
+            input.m_polygons.push_back({6,0,0,0,0,0});
+            const auto model = read({{-510,height,-510}, {510,height,-510},
+                {510,height,510}, {-510,height,510},
+                {-100,-10,-100}, {100,-10,-100}, {0,-10,100}, {0,-1000,0}},
+                {{6,0,1,2,3,4}, {0x33,32,5,6,7,3}}, input);
+            Check(model.m_sourcePositions.size() == 8 &&
+                std::all_of(model.m_sourcePositions.begin(), model.m_sourcePositions.begin() + 4,
+                    [](const auto& position) { return position.y == 0.f; }) &&
+                std::all_of(input.m_vertexPos.begin() + 1, input.m_vertexPos.begin() + 5,
+                    [](const auto& position) { return position.y == 0.f; }) &&
+                input.m_vertexPos.front() == Vector4{1,2,3,1},
+                "Only a full-footprint ground quad must snap, even with tall details and preceding models/polygons.");
+            Check(std::all_of(model.m_sourcePositions.begin() + 4, model.m_sourcePositions.begin() + 7,
+                [](const auto& position) { return position.y == 10.f * DespVertToFloat; }) &&
+                model.m_sourcePositions.back().y == 1000.f * DespVertToFloat,
+                "Near-ground reflective triangles and tall details must retain their original heights.");
+        }
+        for (const auto& positions : std::vector<std::vector<VertexPositionI16>>{
+            {{-450,-10,-510}, {450,-10,-510}, {450,-10,510}, {-450,-10,510}},
+            {{-510,100,-510}, {510,100,-510}, {510,100,510}, {-510,100,510}},
+            {{-510,-30,-510}, {510,-30,-510}, {510,0,510}, {-510,0,510}},
+            {{-550,-10,-550}, {550,-10,-550}, {550,-10,550}, {-550,-10,550}}})
+        {
+            ModelLoadingContext input;
+            const auto model = read(positions, {{6,0,1,2,3,4}}, input);
+            Check(std::abs(model.m_sourcePositions.front().y + positions.front().y * DespVertToFloat) < 0.000001f,
+                "Partial decals, raised planes, thick geometry and oversized models must retain their heights.");
+        }
+        const auto bank = FORCE_GET(AssetManager::Instance().LoadAsset<ModelAnim>(L"VEKT\\VEKT45.3DA"));
+        for (int frame = 0; frame < 3; ++frame)
+        {
+            const auto* model = bank->GetModel(2, frame);
+            Check(std::all_of(model->m_sourcePositions.begin(), model->m_sourcePositions.begin() + 3,
+                [](const auto& position) { return position.y == 2.f * DespVertToFloat; }),
+                "Actual VEKT45 puddle vertices must retain their authored -2 mesh-unit height above ground.");
+        }
+        const auto* corrected = bank->GetModel(2, 0);
+        for (const int index : {3,5,6,7})
+        {
+            Check(corrected->m_sourcePositions.at(index).y == 0.f,
+                "Only the full ground quad in the real VEKT45 puddle model must be flattened.");
+        }
+        const auto puddles = FORCE_GET(AssetManager::Instance().LoadAsset<ModelAnim>(L"VEKT\\VEKT23.3DA"));
+        for (int frame = 0; frame < 2; ++frame)
+        {
+            const auto* model = puddles->GetModel(4, frame);
+            Check(std::all_of(model->m_sourcePositions.begin(), model->m_sourcePositions.begin() + 4,
+                [](const auto& position) { return position.y == 0.f; }) &&
+                std::all_of(model->m_drawCalls.begin(), model->m_drawCalls.end(),
+                    [](const auto& draw)
+                    {
+                        return draw.m_material.m_depthOffset ==
+                            (draw.m_material.m_transparencyType == TransparencyMode::Water ? 0.5f * DespToFloat : 0.f);
+                    }),
+                "Both original level-10 puddle backings must stay planar; only water receivers gain half-unit depth clearance.");
+        }
+        Check(puddles->GetModel(4, 1)->m_sourcePositions.at(13).y == 65.f * DespVertToFloat,
+            "The remaining level-10 tile's tall detail must remain intact, without excluding its backing from correction.");
+        std::cout << "Ground quads: selective snapping, authored puddle/detail heights, partial/raised/thick exclusions, VEKT45 and both level-10 puddle models passed.\n";
+    }
+
     void CheckModelSortingDepthOverrides(ID3D11Device3* device, ID3D11DeviceContext3* context)
     {
         const auto checkGpuOffsets = [&](const Model& model, float scale, byte maximumPriority,
@@ -688,6 +1148,21 @@ namespace
         Check(caveExtras->GetModel(2, 0)->m_sortingDepthBiasScale == 0.00002f &&
             caveExtras->GetModel(2, 1)->m_sortingDepthBiasScale == 0.00002f,
             "Only the architectural cave additions may lose depth bias, not adjacent props.");
+        const auto graveyard = FORCE_GET(assets.LoadAsset<ModelAnim>(L"VEKT\\VEKT29.3DA"));
+        constexpr byte pavingPriorities[]{2,3,0,0,3};
+        for (int frame = 0; frame < graveyard->m_numFrames; ++frame)
+        {
+            const auto* paving = graveyard->GetModel(1, frame);
+            checkGpuOffsets(*paving, 0.02f, pavingPriorities[frame]);
+            Check(std::all_of(paving->m_drawCalls.begin(), paving->m_drawCalls.end(),
+                [](const auto& draw) { return draw.m_material.m_depthOffset == 0.f; }),
+                "Only authored stone priorities may gain clearance; the whole paving model must not move toward the camera.");
+            const auto* grave = graveyard->GetModel(0, frame);
+            Check(grave->m_sortingDepthBiasScale == 0.00002f &&
+                std::all_of(grave->m_drawCalls.begin(), grave->m_drawCalls.end(),
+                [](const auto& draw) { return draw.m_material.m_depthOffset == 0.f; }),
+                "Paving clearance must not change neighboring graves or their digging geometry.");
+        }
         checkGpuOffsets(*table->GetModel(1, 1), 0.f, 0);
         Check(table->GetModel(1, 0)->m_sortingDepthBiasScale == 0.00002f &&
             table->GetModel(1, 2)->m_sortingDepthBiasScale == 0.00002f &&
@@ -1741,6 +2216,21 @@ namespace
             moved |= render() != resting;
         }
         Check(moved, "Intermediate curled-page poses must draw a real turning sheet.");
+        presentation.story->turn = 0.35;
+        const auto unshadowedBook = render();
+        settings.directionalShadows = true;
+        const auto shadowedBook = render();
+        int bookShadowPixels = 0;
+        for (std::size_t i = 0; i < unshadowedBook.size(); ++i)
+        {
+            const int before = unshadowedBook[i] & 255, after = shadowedBook[i] & 255;
+            bookShadowPixels += after + 3 < before;
+            Check(after >= before * 0.7f - 3,
+                "Book shadows must darken by at most 30%, lighter than the world's default 50%.");
+        }
+        Check(bookShadowPixels > 20, "The curling book must retain visible page-cast shadows.");
+        settings.directionalShadows = false;
+        Check(render() == unshadowedBook, "Disabling shadows must also remove book-page shadows.");
         presentation.story->turn = -1;
         presentation.story->pageIndex = 1;
         presentation.story->current = pages[1];
@@ -3891,35 +4381,47 @@ namespace
         RenderingSettings settings;
         ProfilingStats stats;
         stats.ResetRenderStats();
-        RenderContextDX11 render(renderer, result, settings, stats);
-        render.BeginRendering();
-        render.BeginRenderTargetScope(RenderTargetPassType::MainView);
         const float gray[]{0.8f,0.8f,0.8f,1.f};
-        context->ClearRenderTargetView(target.colorView.Get(), gray);
-        context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
-        render.TrackGlobals();
-        render.BeginWaterRendering();
-        render.PrepareRefraction(true);
-        render.SetGeometryPassType(GeometryPassType::MirrorReceiver);
-        render.SetBlendState(TransparencyMode::Water);
-        ComPtr<ID3D11RasterizerState> before;
-        context->RSGetState(&before);
-        render.PrepareWaterRendering(water);
-        ComPtr<ID3D11RasterizerState> during;
-        context->RSGetState(&during);
-        D3D11_RASTERIZER_DESC state{};
-        during->GetDesc(&state);
-        Check(state.CullMode == D3D11_CULL_NONE, "Water receivers must actually draw their underwater backfaces.");
-        render.RenderInstance<GeometryPassType::MirrorReceiver>(instance.get(), TransparencyMode::Water);
-        render.EndWaterRendering();
-        ComPtr<ID3D11RasterizerState> after;
-        context->RSGetState(&after);
-        Check(after.Get() == before.Get(), "Water rendering must restore the original rasterizer state.");
-        render.EndRenderTargetScope();
-        render.EndRendering();
-        const auto pixels = target.Pixels(device, context);
+        const auto renderSurface = [&](float offset, float depth)
+        {
+            override.m_depthOffset = offset;
+            override.ComputeHash();
+            RenderContextDX11 render(renderer, result, settings, stats);
+            render.BeginRendering();
+            render.BeginRenderTargetScope(RenderTargetPassType::MainView);
+            context->ClearRenderTargetView(target.colorView.Get(), gray);
+            context->ClearDepthStencilView(target.depthView.Get(), D3D11_CLEAR_DEPTH, depth, 0);
+            render.TrackGlobals();
+            render.BeginWaterRendering();
+            render.PrepareRefraction(true);
+            render.SetGeometryPassType(GeometryPassType::MirrorReceiver);
+            render.SetBlendState(TransparencyMode::Water);
+            ComPtr<ID3D11RasterizerState> before;
+            context->RSGetState(&before);
+            render.PrepareWaterRendering(water);
+            ComPtr<ID3D11RasterizerState> during;
+            context->RSGetState(&during);
+            D3D11_RASTERIZER_DESC state{};
+            during->GetDesc(&state);
+            Check(state.CullMode == D3D11_CULL_NONE, "Water receivers must actually draw their underwater backfaces.");
+            render.RenderInstance<GeometryPassType::MirrorReceiver>(instance.get(), TransparencyMode::Water);
+            render.EndWaterRendering();
+            ComPtr<ID3D11RasterizerState> after;
+            context->RSGetState(&after);
+            Check(after.Get() == before.Get(), "Water rendering must restore the original rasterizer state.");
+            render.EndRenderTargetScope();
+            render.EndRendering();
+            return target.Pixels(device, context);
+        };
+        const auto pixels = renderSurface(0.f, 1.f);
         Check(std::any_of(pixels.begin(), pixels.end(), [](auto pixel)
             { return (pixel & 0xffffff) != 0xcccccc; }), "The underside water receiver must produce refraction pixels.");
+        const float occluderDepth = 10.f / 9.95f - 0.5f / (9.95f * (1.f - 0.25f * DespToFloat));
+        const auto occluded = renderSurface(0.f, occluderDepth);
+        Check(std::all_of(occluded.begin(), occluded.end(),
+            [](auto pixel) { return (pixel & 0xffffff) == 0xcccccc; }) &&
+            renderSurface(0.5f * DespToFloat, occluderDepth) == pixels,
+            "Half-unit receiver bias must overcome a quarter-unit depth overlap without changing water pixels or geometry.");
         model.m_drawCalls[0].m_primitiveCount = 1;
         auto secondDraw = model.m_drawCalls[0];
         secondDraw.m_firstIndex = 3;
@@ -4032,10 +4534,30 @@ namespace
         core.GenerateLightningFlash(180);
         const auto flash = core.GetLightningFlashes().front();
         LightningPresentation presentation;
+        RenderingSettings shadowSettings;
+        shadowSettings.directionalShadows = true;
+        const auto normalSun = shadowSettings.shadowSunDirection;
+        presentation.ApplyShadowDirection(shadowSettings);
+        Check(shadowSettings.shadowSunDirection.x == normalSun.x &&
+            shadowSettings.shadowSunDirection.y == normalSun.y && shadowSettings.shadowSunDirection.z == normalSun.z,
+            "Without a flash, lightning must leave the level's sun direction unchanged.");
         presentation.Show(scene, flash, camera);
         Check(!scene.GetRenderableInstances().empty() && scene.GetLightSources().size() == 1,
             "Lightning show must register a dynamic model and distant light.");
         const auto light = scene.GetLightSources().front();
+        auto flashDirection = light->GetPosition() - camera.GetCameraPosition();
+        flashDirection.Normalize();
+        presentation.ApplyShadowDirection(shadowSettings);
+        Check(std::abs(shadowSettings.shadowSunDirection.x - flashDirection.GetX()) < 1e-5f &&
+            std::abs(shadowSettings.shadowSunDirection.y - flashDirection.GetY()) < 1e-5f &&
+            std::abs(shadowSettings.shadowSunDirection.z - flashDirection.GetZ()) < 1e-5f,
+            "Active lightning must temporarily aim shadows toward its actual presentation light.");
+        shadowSettings.directionalShadows = false;
+        shadowSettings.shadowSunDirection = normalSun;
+        presentation.ApplyShadowDirection(shadowSettings);
+        Check(shadowSettings.shadowSunDirection.x == normalSun.x &&
+            shadowSettings.shadowSunDirection.y == normalSun.y && shadowSettings.shadowSunDirection.z == normalSun.z,
+            "Lightning must not bypass indoor or saved-off shadow suppression.");
         Check(light->GetPosition().GetLength() < light->GetRadius(),
             "The distant lightning light must also reach the player.");
         PackedLightSourceParams packed;
@@ -4108,9 +4630,25 @@ namespace
         Check(unlitCount == 0 && distantCount >= 100 && nearCount >= 100,
             "The lightning light must illuminate distant surfaces and the player's immediate foreground.");
         std::weak_ptr<RenderableInstance> instance = scene.GetRenderableInstances().front();
-        presentation.Show(scene, flash, camera);
+        auto secondFlash = flash;
+        for (auto& line : secondFlash.lines) { line.x1 += 60; line.x2 += 60; }
+        presentation.Show(scene, secondFlash, camera);
         Check(scene.GetLightSources().size() == 2, "Multiple flashes in a batch must retain their own lights.");
+        shadowSettings.directionalShadows = true;
+        presentation.ApplyShadowDirection(shadowSettings);
+        auto latestDirection = scene.GetLightSources().back()->GetPosition() - camera.GetCameraPosition();
+        latestDirection.Normalize();
+        Check(std::abs(shadowSettings.shadowSunDirection.x - latestDirection.GetX()) < 1e-5f &&
+            std::abs(shadowSettings.shadowSunDirection.y - latestDirection.GetY()) < 1e-5f &&
+            std::abs(shadowSettings.shadowSunDirection.z - latestDirection.GetZ()) < 1e-5f &&
+            std::abs(latestDirection.GetX() - flashDirection.GetX()) > 0.01f,
+            "The newest flash in a batch must own the temporary shadow direction.");
         presentation.Hide();
+        shadowSettings.shadowSunDirection = normalSun;
+        presentation.ApplyShadowDirection(shadowSettings);
+        Check(shadowSettings.shadowSunDirection.x == normalSun.x &&
+            shadowSettings.shadowSunDirection.y == normalSun.y && shadowSettings.shadowSunDirection.z == normalSun.z,
+            "Hiding lightning must release its temporary direction and restore the level's sunlight.");
         Check(scene.GetRenderableInstances().empty() && scene.GetLightSources().empty() && instance.expired(),
             "Hide must remove every flash model and light and release its instances.");
         presentation.Hide();
@@ -6254,6 +6792,7 @@ namespace
                 raw.m_level = level;
                 Desperabis::EncodeGameObject(core.GetObjectRenderState(slots[index]), raw.m_rawBytes, 54);
                 level->ApplyRenderProperties(instances[index], raw);
+                scene.UpdateObjectPresentation(slots[index], raw, instances[index].get());
                 instances[index]->UpdateGlobalBounds();
                 Check(instances[index]->GetVisible() && instances[index]->IsValid(),
                     "The native reveal must provide a visible sun and two drawable cloud actors.");
@@ -6335,6 +6874,16 @@ namespace
         camera.SetCameraTransformMatrix(transform);
         for (const auto& instance : instances) { scene.AddRenderableInstance(instance); }
         const auto sun = render(false);
+        Check(std::all_of(instances[0]->m_materialOverride.begin(), instances[0]->m_materialOverride.end(),
+            [](const auto& material) { return !material.m_applyLighting; }),
+            "The epilogue's normal vector sun actor must be tagged fullbright by its object presentation.");
+        settings.directionalShadows = true;
+        for (const float sign : {-1.f, 1.f})
+        {
+            settings.shadowSunDirection = {forward.GetX() * sign, forward.GetY() * sign, forward.GetZ() * sign};
+            Check(render(false) == sun, "The epilogue sun must retain its fullbright pixels under either shadow direction.");
+        }
+        settings.directionalShadows = false;
         const auto closed = render(true);
         int sunPixels = 0, closedSunPixels = 0;
         for (std::size_t pixel = 0; pixel < sun.size(); ++pixel)
@@ -7342,19 +7891,11 @@ namespace
                 model.BuildOriginal(shoreline->GetLevelInfo(), modelGeometry);
                 Check(model.Walls().size() == 1, "The final authored/native tile must retain its static floor/ceiling model.");
                 const auto& position = model.Walls()[0]->GetTransform().GetTranslation();
-                float expectedY = ceiling ? 100.f * DespToFloat : physical ? 0.f : -510.f * DespToFloat;
-                const auto& local = model.Walls()[0]->GetRenderable()->m_localBounds.m_box;
-                const float floorY = model.GetHeightAtPos(Vector(position.GetX(), expectedY, position.GetZ()));
-                if (!ceiling && (model.Walls()[0]->HasWaterMaterials() ||
-                    (local.m_max.GetY() - local.m_min.GetY() <= 2.f * DespToFloat &&
-                        std::abs(expectedY - floorY) <= 8.f * DespToFloat)))
-                {
-                    expectedY = floorY + 2.f * DespToFloat;
-                }
+                const float expectedY = ceiling ? 100.f * DespToFloat : physical ? 0.f : -510.f * DespToFloat;
                 Check(std::abs(position.GetX() - (model.GetCellArray().GridPosX(width - 1) + 50.f * DespToFloat)) < 0.0001f &&
                     std::abs(position.GetZ() - (model.GetCellArray().GridPosY(height - 1) + 50.f * DespToFloat)) < 0.0001f &&
                     std::abs(position.GetY() - expectedY) < 0.0001f,
-                    "Edge models must preserve native corner anchors, except the fresh thin-floor offset; ceilings stay unchanged.");
+                    "Floor and ceiling edge models must preserve native corner anchors without a decal origin lift.");
                 modelGeometry[4 + plane * count + count - 1] = 0;
             }
         }
@@ -10228,7 +10769,7 @@ namespace
         FORCE_WAIT(scene.CreateScene());
         FloorLevel fresh;
         fresh.Initialize(*scene.m_level);
-        int puddles = 0, reflectiveTiles = 0, thickReflectiveTiles = 0;
+        int floorModels = 0, reflectiveTiles = 0, thickReflectiveTiles = 0;
         const auto& cells = scene.m_level->GetCellArray();
         for (int z = 0; z < cells.m_sizeZ; ++z)
         {
@@ -10239,17 +10780,24 @@ namespace
                 const auto restored = saved.AddStaticCellObject(x, z, raw, HeightLevel::Floor);
                 const auto corrected = fresh.AddStaticCellObject(x, z, raw, HeightLevel::Floor);
                 Check(restored && corrected, "Authored polygonal floor models must exist in both fresh and saved scenes.");
+                const auto* tile = static_cast<const Model*>(corrected->GetRenderable());
+                const auto position = cells.GetCenterPos(x, z, HeightLevel::Floor);
+                Check(std::abs(corrected->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f &&
+                    std::abs(restored->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f,
+                    "All static floor models, including puddles with tall details, must meet the grid floor in fresh and saved scenes.");
+                ++floorModels;
                 if (restored->HasWaterMaterials())
                 {
                     Check(!cells.GetCell(x, z).IsWaterSurface(),
                         "Level-10 reflective puddle models must be distinct from grid water surfaces.");
-                    const auto position = cells.GetCenterPos(x, z, HeightLevel::Floor);
                     const auto origin = corrected->GetTransform().GetTranslation();
-                    const auto controlled = fresh.AddStaticCellObject(x, z, raw, HeightLevel::Floor, false);
-                    Check(std::abs(restored->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f &&
-                        controlled && std::abs(controlled->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f &&
-                        std::abs(origin.GetY() - fresh.GetHeightAtPos(origin) - 2.f * DespToFloat) < 0.00001f,
-                        "Every actual level-10 mirror-receiver puddle must use floor plus two units; saved and controlled-terrain anchors stay unchanged.");
+                    Check(std::all_of(tile->m_drawCalls.begin(), tile->m_drawCalls.end(),
+                        [](const auto& draw)
+                        {
+                            return draw.m_material.m_depthOffset ==
+                                (draw.m_material.m_transparencyType == TransparencyMode::Water ? 0.5f * DespToFloat : 0.f);
+                        }),
+                        "Level-10 puddles must keep their geometry and backing depth while water receivers gain half-unit clearance.");
                     const auto& bounds = restored->GetGlobalBounds().m_box;
                     thickReflectiveTiles += bounds.m_max.GetY() - bounds.m_min.GetY() > 2.f * DespToFloat;
 
@@ -10282,22 +10830,13 @@ namespace
                     Check(savedObject == originalObject, "Saved material-identified puddles must not receive floor correction.");
                     ++reflectiveTiles;
                 }
-                if (cells.GetCell(x, z).IsWaterSurface()) { continue; }
-                const auto& box = restored->GetGlobalBounds().m_box;
-                if (box.m_max.GetY() - box.m_min.GetY() > 2.f * DespToFloat) { continue; }
-                const auto position = cells.GetCenterPos(x, z, HeightLevel::Floor);
-                Check(std::abs(restored->GetTransform().GetTranslation().GetY() - position.y) < 0.00001f &&
-                    std::abs(corrected->GetTransform().GetTranslation().GetY() -
-                        fresh.GetHeightAtPos(corrected->GetTransform().GetTranslation()) - 2.f * DespToFloat) < 0.00001f,
-                    "Fresh polygonal puddle origins must equal floor plus two units; SPL-loaded tile models retain their saved placement.");
-                ++puddles;
             }
         }
-        Check(puddles > 0, "The placement regression must cover actual level-10 polygonal puddles, not water quads or sprites.");
+        Check(floorModels > 0, "The placement regression must cover actual level-10 static floor models.");
         Check(reflectiveTiles > 0 && thickReflectiveTiles > 0,
             "Placement tests must cover actual behaviorless level-10 mirror-receiver models exceeding the old two-unit thickness limit.");
-        std::cout << "Fresh placement: " << raisedKeys << " raised keys, level-11 wall frame and " << puddles <<
-            " thin polygonal floor decals, " << reflectiveTiles << " mirror-receiver puddles (" << thickReflectiveTiles <<
+        std::cout << "Fresh placement: " << raisedKeys << " raised keys, level-11 wall frame and " << floorModels <<
+            " grid-aligned floor models, " << reflectiveTiles << " mirror-receiver puddles (" << thickReflectiveTiles <<
             " thicker than two units); behaviorless world-object classification, idempotence and SPL preservation passed.\n";
     }
 
@@ -11410,6 +11949,26 @@ int main(int argc, char* argv[])
         RendererDX11 renderer;
         FORCE_WAIT(renderer.Initialize(device.Get(), context.Get(), initial.colorView.Get(), initial.depthView.Get(), initial.viewport));
         FORCE_WAIT(AssetManager::Instance().Initialize());
+        if (argc >= 2 && std::string_view(argv[1]) == "--directional-shadows-only")
+        {
+            CheckDirectionalShadows(renderer, device.Get(), context.Get());
+            for (UINT64 i = 0; i < info->GetNumStoredMessages(); ++i)
+            {
+                SIZE_T size = 0;
+                CheckHr(info->GetMessage(i, nullptr, &size));
+                std::vector<byte> bytes(size);
+                auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
+                CheckHr(info->GetMessage(i, message, &size));
+                if (message->Severity <= D3D11_MESSAGE_SEVERITY_ERROR)
+                {
+                    throw std::runtime_error(message->pDescription);
+                }
+            }
+            AssetManager::Instance().Deinitialize();
+            renderer.Deinitialize();
+            files.Deinitialize();
+            return 0;
+        }
         if (argc >= 2 && std::string_view(argv[1]) == "--submarine-guide-only")
         {
             CheckSubmarineNavigationHints();
@@ -11444,8 +12003,10 @@ int main(int argc, char* argv[])
         CheckStoryBook(renderer, device.Get(), context.Get(), *level, font, *hud);
         CheckBurningFlameVariants(renderer, device.Get(), context.Get());
         CheckVignette(renderer, device.Get(), context.Get());
+        CheckDirectionalShadows(renderer, device.Get(), context.Get());
         CheckSmoothPolygonNormals(renderer, device.Get(), context.Get());
         CheckPrimitiveSortingDepth(renderer, device.Get(), context.Get());
+        CheckGroundTileLoading();
         CheckModelSortingDepthOverrides(device.Get(), context.Get());
         CheckLevel24WindmillDoors(renderer, device.Get(), context.Get());
         CheckFoggyMoon(renderer, device.Get(), context.Get());

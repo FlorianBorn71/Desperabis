@@ -28,6 +28,12 @@ public:
 	bool useFog = true;
 	bool fullbrightRendering = false;
 	bool dynamicLights = true;
+	bool directionalShadows = false;
+	// World-space direction toward the sun, not the direction its rays travel.
+	Vector3 shadowSunDirection = { 1.f, 1.f, 1.f };
+	float shadowDarkness = 0.5f;
+	float shadowDepthBias = 0.00002f;
+	float shadowRange = 1500.f * DespToFloat;
 	float specularAmount = 2.f;
 	float specularExponent = 16.f;
 	bool renderCoronas = true;

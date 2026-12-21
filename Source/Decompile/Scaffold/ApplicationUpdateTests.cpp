@@ -318,6 +318,14 @@ namespace
         host.SetMenuPage(MenuPage::MainMenu);
         Check(host.SelectMainMenuAction(MainMenuAction::Settings) && host.GetMenuPage() == MenuPage::Settings,
             "Settings must be a reachable screen rather than an unsupported-page error.");
+        float settingRowY = 0;
+        for (const auto& command : host.GetApplicationPresentation().commands)
+        {
+            if (const auto* text = std::get_if<UiText>(&command);
+                text && text->text == GetString("settings_resolution")) { settingRowY = text->y; }
+        }
+        Check(cursorY() == settingRowY + 2.f,
+            "The Settings sword must sit three pixels higher than the main-menu text offset.");
         Tap(host, input, InputKey::UiCancelKey);
 
         host.screenTransitionsEnabled = true;
@@ -431,7 +439,7 @@ namespace
         {
             const auto* text = std::get_if<UiText>(&command);
             return text && text->x == 60;
-        }) == 8, "Settings must show all eight labeled rows in a separate values/controls layout.");
+        }) == 9, "Settings must show all nine labeled rows in a separate values/controls layout.");
         host.SetMenuPage(MenuPage::Gameplay);
         Tap(host, input, InputKey::InventoryKey);
         const auto name = [&]() -> std::string
@@ -952,11 +960,28 @@ namespace
         GameSettings custom;
         custom.resolution = 2;
         custom.fullscreen = true;
+        custom.shadows = false;
         custom.soundVolume = 25;
         custom.musicVolume = 80;
         custom.keys[0] = 'W';
         Check(EncodeSettings(DecodeSettings(EncodeSettings(custom))) == EncodeSettings(custom),
-            "Settings JSON must round-trip display, independent volumes and bindings.");
+            "Settings JSON must round-trip display, shadows, independent volumes and bindings.");
+        Check(!DecodeSettings(EncodeSettings(custom)).shadows, "Disabled shadows must survive settings serialization.");
+        std::string legacy = "{\"version\":1,\"resolution\":0,\"fullscreen\":false,\"sound_volume\":100,\"music_volume\":100,\"keys\":{";
+        const auto defaults = GameSettings{};
+        for (std::size_t i = 0; i < BindingActions.size(); ++i)
+        {
+            if (i) { legacy += ','; }
+            legacy += "\"" + std::string(BindingActions[i]) + "\":" + std::to_string(defaults.keys[i]);
+        }
+        legacy += "}}";
+        Check(DecodeSettings(legacy).shadows, "Existing settings files without a shadows field must keep shadows enabled.");
+        for (const auto value : {"0", "\"on\"", "null"})
+        {
+            auto invalid = legacy;
+            invalid.insert(invalid.size() - 1, ",\"shadows\":" + std::string(value));
+            ExpectError<std::invalid_argument>([&] { DecodeSettings(invalid); });
+        }
         for (const auto text : {"{", "{}", "null",
             "{\"version\":1,\"resolution\":-1,\"fullscreen\":false,\"sound_volume\":100,\"music_volume\":100,\"keys\":{}}"})
         {
@@ -991,6 +1016,16 @@ namespace
         Tap(host, input, InputKey::UiLeftKey);
         Check(host.volumePreviews.back().first == 95 && host.volumePreviews.back().second == 90,
             "The two volume sliders must preview independently.");
+        Move(host, input, InputKey::UiDownKey);
+        Tap(host, input, InputKey::UiConfirmKey);
+        bool shadowsOff = false;
+        for (const auto& command : host.GetApplicationPresentation().commands)
+        {
+            if (const auto* text = std::get_if<UiText>(&command);
+                text && text->text == GetString("settings_off")) { shadowsOff = true; }
+        }
+        Check(shadowsOff && host.GetSettings().shadows,
+            "The Shadows row must show the pending off value without applying unsaved settings.");
         Tap(host, input, InputKey::UiCancelKey);
         Check(host.GetMenuPage() == MenuPage::DisplayConfirmation && host.displayChanges.back().resolution == 1 &&
             !host.savedSettings, "Leaving settings must preview the display, not persist an unconfirmed mode.");
@@ -999,8 +1034,9 @@ namespace
             !host.savedSettings, "An exact 15-second timeout must restore the previous display even after a host stall.");
         Tap(host, input, InputKey::UiCancelKey);
         Check(host.savedSettings && host.savedSettings->resolution == 0 &&
-            host.GetSettings().soundVolume == 95 && host.GetSettings().musicVolume == 90,
-            "Leaving after rollback must persist the reverted display and retained independent volumes.");
+            host.GetSettings().soundVolume == 95 && host.GetSettings().musicVolume == 90 &&
+            !host.GetSettings().shadows && !host.savedSettings->shadows,
+            "Leaving after rollback must persist the reverted display, independent volumes and shadow toggle.");
 
         host.SetMenuPage(MenuPage::Settings);
         Tap(host, input, InputKey::UiRightKey);
@@ -1017,7 +1053,7 @@ namespace
 
         Host keys;
         keys.SetMenuPage(MenuPage::Settings);
-        Move(keys, input, InputKey::UiDownKey, 5);
+        Move(keys, input, InputKey::UiDownKey, 6);
         Tap(keys, input, InputKey::UiConfirmKey);
         const auto enterKey = [&](std::uint16_t key)
         {
@@ -1043,7 +1079,7 @@ namespace
         Tap(keys, input, InputKey::UiCancelKey);
         Check(keys.GetSettings().keys == GameSettings{}.keys, "Escape must discard an incomplete keyboard layout.");
         keys.SetMenuPage(MenuPage::Settings);
-        Move(keys, input, InputKey::UiDownKey, 5);
+        Move(keys, input, InputKey::UiDownKey, 6);
         Tap(keys, input, InputKey::UiConfirmKey);
         for (std::size_t i = 0; i < BindingActions.size(); ++i) { enterKey(static_cast<std::uint16_t>('A' + i)); }
         Check(keys.GetMenuPage() == MenuPage::Settings && keys.GetSettings().keys == GameSettings{}.keys,
@@ -1052,7 +1088,7 @@ namespace
         Check(keys.GetSettings().keys[0] == 'A' && keys.savedSettings->keys[13] == 'N',
             "All fourteen newly captured bindings must be committed together.");
         keys.SetMenuPage(MenuPage::Settings);
-        Move(keys, input, InputKey::UiDownKey, 6);
+        Move(keys, input, InputKey::UiDownKey, 7);
         Tap(keys, input, InputKey::UiConfirmKey);
         Tap(keys, input, InputKey::UiCancelKey);
         Check(EncodeSettings(keys.GetSettings()) == EncodeSettings(GameSettings{}), "Restore defaults must reset all settings.");

@@ -52,6 +52,8 @@ private:
 #ifdef ENABLE_ADVANCED_RENDERING
     void CreateCoronaMesh();
     void CopyFrameBuffer();
+    void RenderDirectionalShadowMap(const VisibilityResult& elements, const RenderingSettings& settings, ProfilingStats& stats);
+    void SetDirectionalShadowSampling(bool enabled);
 #endif
 
 private:
@@ -66,6 +68,24 @@ private:
     ComPtr<ID3D11Buffer> m_constantBufferMaterial;
     ComPtr<ID3D11Buffer> m_constantBufferFlameAtlas;
 #ifdef ENABLE_ADVANCED_RENDERING
+    static constexpr UINT ShadowMapSize = 2048;
+    struct ShadowShaderConstants
+    {
+        Matrix4Storage worldToShadow;
+        Float4Storage parameters; // darkness, inverse map size, depth bias, unused
+        Float4Storage sunDirection;
+    };
+    ShadowShaderConstants m_shadowConstants = {};
+    float m_shadowDarkness = 0.f;
+    bool m_shadowSamplingEnabled = false;
+    ComPtr<ID3D11Texture2D> m_shadowTexture;
+    ComPtr<ID3D11DepthStencilView> m_shadowDepthView;
+    ComPtr<ID3D11ShaderResourceView> m_shadowResourceView;
+    ComPtr<ID3D11Buffer> m_constantBufferShadow;
+    ComPtr<ID3D11VertexShader> m_vertexShaderShadow;
+    ComPtr<ID3D11PixelShader> m_pixelShaderShadow;
+    ComPtr<ID3D11SamplerState> m_samplerStateShadow;
+    ComPtr<ID3D11RasterizerState> m_shadowRasterizerState;
     struct WaterShaderConstants
     {
         Float4Storage ScreenToRTUV; // xy=1/rt size, z=scale u, w= ofs u (so that zw = -1,1 mirrors u coordinate)

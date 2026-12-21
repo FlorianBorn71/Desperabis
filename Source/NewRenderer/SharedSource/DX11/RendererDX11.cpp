@@ -13,6 +13,7 @@
 #include <Scene/Scene.h>
 #include <Renderer/TextMesh.h>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 void RendererDX11::ReleaseWindowSizeDependentResources()
@@ -140,6 +141,39 @@ FUTURE(void) RendererDX11::Initialize(ID3D11Device3* device, ID3D11DeviceContext
     }
     // create additional shader
 #ifdef ENABLE_ADVANCED_RENDERING
+    const auto vsShadow = CO_AWAIT FileManager::Instance().ReadDataFuture(L"ShadowDepth_VS.cso");
+    const auto psShadow = CO_AWAIT FileManager::Instance().ReadDataFuture(L"ShadowDepth_PS.cso");
+    CD3D11_BUFFER_DESC shadowBuffer(sizeof(ShadowShaderConstants), D3D11_BIND_CONSTANT_BUFFER);
+    D3D11_TEXTURE2D_DESC shadowTexture{};
+    shadowTexture.Width = shadowTexture.Height = ShadowMapSize;
+    shadowTexture.MipLevels = shadowTexture.ArraySize = 1;
+    shadowTexture.Format = DXGI_FORMAT_R32_TYPELESS;
+    shadowTexture.SampleDesc.Count = 1;
+    shadowTexture.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    D3D11_DEPTH_STENCIL_VIEW_DESC shadowDepth{};
+    shadowDepth.Format = DXGI_FORMAT_D32_FLOAT;
+    shadowDepth.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    D3D11_SHADER_RESOURCE_VIEW_DESC shadowView{};
+    shadowView.Format = DXGI_FORMAT_R32_FLOAT;
+    shadowView.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    shadowView.Texture2D.MipLevels = 1;
+    CD3D11_SAMPLER_DESC shadowSampler(D3D11_DEFAULT);
+    shadowSampler.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    shadowSampler.AddressU = shadowSampler.AddressV = shadowSampler.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
+    shadowSampler.BorderColor[0] = shadowSampler.BorderColor[1] =
+        shadowSampler.BorderColor[2] = shadowSampler.BorderColor[3] = 1.f;
+    shadowSampler.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+    if (FAILED(device->CreateBuffer(&shadowBuffer, nullptr, &m_constantBufferShadow)) ||
+        FAILED(device->CreateTexture2D(&shadowTexture, nullptr, &m_shadowTexture)) ||
+        FAILED(device->CreateDepthStencilView(m_shadowTexture.Get(), &shadowDepth, &m_shadowDepthView)) ||
+        FAILED(device->CreateShaderResourceView(m_shadowTexture.Get(), &shadowView, &m_shadowResourceView)) ||
+        FAILED(device->CreateSamplerState(&shadowSampler, &m_samplerStateShadow)) ||
+        FAILED(device->CreateVertexShader(vsShadow.data(), vsShadow.size(), nullptr, &m_vertexShaderShadow)) ||
+        FAILED(device->CreatePixelShader(psShadow.data(), psShadow.size(), nullptr, &m_pixelShaderShadow)))
+    {
+        throw std::runtime_error("Could not create DX11 directional shadow resources.");
+    }
+
     std::vector<byte> vsDataMR = CO_AWAIT FileManager::Instance().ReadDataFuture(L"MirrorReceiver_VS.cso");
     std::vector<byte> psDataMR = CO_AWAIT FileManager::Instance().ReadDataFuture(L"MirrorReceiver_PS.cso");
     const auto psDataSphere = CO_AWAIT FileManager::Instance().ReadDataFuture(L"DistortedSphere_PS.cso");
@@ -320,6 +354,16 @@ void RendererDX11::Deinitialize()
     m_mirrorRT = nullptr;
     m_mainRT = nullptr;
 #ifdef ENABLE_ADVANCED_RENDERING
+    m_shadowSamplingEnabled = false;
+    m_shadowDarkness = 0.f;
+    m_shadowTexture.Reset();
+    m_shadowDepthView.Reset();
+    m_shadowResourceView.Reset();
+    m_constantBufferShadow.Reset();
+    m_vertexShaderShadow.Reset();
+    m_pixelShaderShadow.Reset();
+    m_samplerStateShadow.Reset();
+    m_shadowRasterizerState.Reset();
     m_vertexShaderMirrorReceiver.Reset();
     m_pixelShaderMirrorReceiver.Reset();
     m_pixelShaderDistortedSphere.Reset();
@@ -338,6 +382,16 @@ void RendererDX11::Deinitialize()
 
 void RendererDX11::RenderSceneElements(const VisibilityResult& elements, const RenderingSettings& renderSettings, ProfilingStats& stats)
 {
+#ifdef ENABLE_ADVANCED_RENDERING
+    m_shadowSamplingEnabled = false;
+    ProfilingStats shadowStats;
+    shadowStats.ResetRenderStats();
+    if (renderSettings.directionalShadows && elements.m_hasDirectionalShadow && elements.HasResults())
+    {
+        RenderDirectionalShadowMap(elements, renderSettings, shadowStats);
+    }
+    SetDirectionalShadowSampling(false);
+#endif
     if (renderSettings.clearColorOverride)
     {
         const auto& clear = *renderSettings.clearColorOverride;
@@ -351,7 +405,96 @@ void RendererDX11::RenderSceneElements(const VisibilityResult& elements, const R
             color, &rect, 1);
     }
     RenderScene_Impl<RenderContextDX11>(elements, renderSettings, stats);
+#ifdef ENABLE_ADVANCED_RENDERING
+    stats.m_numDrawCalls += shadowStats.m_numDrawCalls;
+    stats.m_numTriangles += shadowStats.m_numTriangles;
+    m_shadowSamplingEnabled = false;
+    SetDirectionalShadowSampling(false);
+#endif
 }
+
+#ifdef ENABLE_ADVANCED_RENDERING
+void RendererDX11::SetDirectionalShadowSampling(bool enabled)
+{
+    m_shadowConstants.parameters.x = enabled && m_shadowSamplingEnabled ? m_shadowDarkness : 0.f;
+    m_d3dContext->UpdateSubresource1(m_constantBufferShadow.Get(), 0, nullptr, &m_shadowConstants, 0, 0, 0);
+    m_d3dContext->PSSetConstantBuffers1(7, 1, m_constantBufferShadow.GetAddressOf(), nullptr, nullptr);
+    ID3D11ShaderResourceView* resource = m_shadowConstants.parameters.x > 0.f ? m_shadowResourceView.Get() : nullptr;
+    m_d3dContext->PSSetShaderResources(3, 1, &resource);
+    m_d3dContext->PSSetSamplers(2, 1, m_samplerStateShadow.GetAddressOf());
+}
+
+void RendererDX11::RenderDirectionalShadowMap(const VisibilityResult& elements,
+    const RenderingSettings& settings, ProfilingStats& stats)
+{
+    ComPtr<ID3D11RasterizerState> previousRasterizer;
+    m_d3dContext->RSGetState(&previousRasterizer);
+    CD3D11_RASTERIZER_DESC desired(D3D11_DEFAULT);
+    if (previousRasterizer) { previousRasterizer->GetDesc(&desired); }
+    desired.ScissorEnable = FALSE;
+    desired.DepthClipEnable = TRUE;
+    desired.DepthBias = 0;
+    desired.SlopeScaledDepthBias = 0.f;
+    desired.DepthBiasClamp = 0.f;
+    D3D11_RASTERIZER_DESC cached{};
+    if (m_shadowRasterizerState) { m_shadowRasterizerState->GetDesc(&cached); }
+    if (std::memcmp(&desired, &cached, sizeof(desired)) != 0 &&
+        FAILED(m_d3dDevice->CreateRasterizerState(&desired, m_shadowRasterizerState.ReleaseAndGetAddressOf())))
+    {
+        throw std::runtime_error("Could not create the shadow rasterizer state.");
+    }
+    ComPtr<ID3D11RenderTargetView> previousTarget;
+    ComPtr<ID3D11DepthStencilView> previousDepth;
+    m_d3dContext->OMGetRenderTargets(1, &previousTarget, &previousDepth);
+    D3D11_VIEWPORT previousViewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+    UINT viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    m_d3dContext->RSGetViewports(&viewportCount, previousViewports);
+    ID3D11ShaderResourceView* nullView = nullptr;
+    m_d3dContext->PSSetShaderResources(3, 1, &nullView);
+    m_d3dContext->OMSetRenderTargets(0, nullptr, m_shadowDepthView.Get());
+    m_d3dContext->ClearDepthStencilView(m_shadowDepthView.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+    const D3D11_VIEWPORT viewport{0, 0, static_cast<float>(ShadowMapSize), static_cast<float>(ShadowMapSize), 0, 1};
+    m_d3dContext->RSSetViewports(1, &viewport);
+    m_d3dContext->RSSetState(m_shadowRasterizerState.Get());
+    m_d3dContext->GSSetShader(nullptr, nullptr, 0);
+
+    const auto& camera = elements.m_shadowCamera;
+    const auto transform = camera.GetViewMatrix(0) * camera.GetProjectionMatrix(0);
+    m_shadowConstants.worldToShadow.SetTransposed(transform);
+    m_shadowConstants.parameters = {0, 1.f / ShadowMapSize, settings.shadowDepthBias, 0};
+    const auto& sun = settings.shadowSunDirection;
+    const float inverseLength = 1.f / std::sqrt(sun.x * sun.x + sun.y * sun.y + sun.z * sun.z);
+    m_shadowConstants.sunDirection = {sun.x * inverseLength, sun.y * inverseLength, sun.z * inverseLength, 0};
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        m_globalsData.worldViewMat[eye].SetTransposed(camera.GetViewMatrix(0));
+        m_globalsData.viewWorldMat[eye].SetTransposed(camera.GetCameraTransformMatrix(0));
+        m_globalsData.projectionMat[eye].SetTransposed(camera.GetProjectionMatrix(0));
+        m_globalsData.worldViewProjMat[eye].SetTransposed(transform);
+    }
+    m_globalsData.CurrentTime = {static_cast<float>(m_currentTime), 0, 0, 0};
+    m_d3dContext->UpdateSubresource1(m_constantBufferGlobals.Get(), 0, nullptr, &m_globalsData, 0, 0, 0);
+    m_d3dContext->VSSetConstantBuffers1(0, 1, m_constantBufferGlobals.GetAddressOf(), nullptr, nullptr);
+    m_d3dContext->PSSetSamplers(0, 1, m_samplerStateWrap.GetAddressOf());
+    RenderContextDX11 context(*this, elements, settings, stats);
+    context.m_currentCamera = &camera;
+    context.BeginRendering();
+    context.SetGeometryPassType(GeometryPassType::Instances);
+    context.SetBlendState(TransparencyMode::Opaque);
+    m_d3dContext->VSSetShader(m_vertexShaderShadow.Get(), nullptr, 0);
+    m_d3dContext->PSSetShader(m_pixelShaderShadow.Get(), nullptr, 0);
+    for (const auto& entry : elements.m_shadowCasters)
+    {
+        context.RenderInstance<GeometryPassType::DirectionalShadow>(entry.m_instance, TransparencyMode::Opaque, -1, false);
+    }
+    context.EndRendering();
+    m_d3dContext->OMSetRenderTargets(1, previousTarget.GetAddressOf(), previousDepth.Get());
+    m_d3dContext->RSSetViewports(viewportCount, previousViewports);
+    m_d3dContext->RSSetState(previousRasterizer.Get());
+    m_shadowDarkness = settings.shadowDarkness;
+    m_shadowSamplingEnabled = true;
+}
+#endif
 
 void RendererDX11::SetItemPreview(std::shared_ptr<const RenderableInstance> instance, bool isSprite, const D3D11_VIEWPORT& viewport)
 {
@@ -414,6 +557,10 @@ VisibilityResult::VisibleWaterLevel RendererDX11::PrepareWeaponReflection(
 
 void RendererDX11::RenderHudGeometry(const VisibilityResult& world, const RenderingSettings& settings, ProfilingStats& stats)
 {
+#ifdef ENABLE_ADVANCED_RENDERING
+    m_shadowSamplingEnabled = false;
+    SetDirectionalShadowSampling(false);
+#endif
     if (world.m_foregroundInstances.m_visibleTransparencyTypes != TransparencyModeMask::None)
     {
         RenderContextDX11 context(*this, world, settings, stats);

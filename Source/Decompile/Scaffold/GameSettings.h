@@ -19,6 +19,7 @@ namespace Desperabis
     {
         std::uint8_t resolution = 0;
         bool fullscreen = false;
+        bool shadows = true;
         std::uint8_t soundVolume = 100, musicVolume = 100;
         std::array<std::uint16_t, BindingActions.size()> keys{
             0x26, 0x28, 0x25, 0x27, 0xa0, 0xa1, 0x22, 0x21, 0x24, 0x23, 0x2e, 0x20, 0x0d, 'H'};

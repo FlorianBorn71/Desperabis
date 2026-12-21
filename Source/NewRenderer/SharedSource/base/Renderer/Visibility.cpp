@@ -7,6 +7,8 @@
 #include <Renderer/LightSource.h>
 #include <Renderer/TextMesh.h>
 #include <Asset/GridCellArray.h>
+#include <cmath>
+#include <stdexcept>
 
 
 
@@ -17,6 +19,8 @@ void VisibilityResult::Reset()
     m_foregroundInstances.Reset();
     m_visibleTextMeshInstances.clear();
 #ifdef ENABLE_ADVANCED_RENDERING
+    m_hasDirectionalShadow = false;
+    m_shadowCasters.clear();
     m_visibileLights.clear();
     m_visibileCoronas.clear();
     m_visibleWater.clear();
@@ -266,6 +270,62 @@ void DefaultVisibilityContext::ComputeResultFor(const Camera* camera, const Scen
     }
 
 #ifdef ENABLE_ADVANCED_RENDERING
+    if (settings.directionalShadows)
+    {
+        const auto& sun = settings.shadowSunDirection;
+        const float lengthSquared = sun.x * sun.x + sun.y * sun.y + sun.z * sun.z;
+        if (!std::isfinite(lengthSquared) || lengthSquared < 1e-8f ||
+            !std::isfinite(settings.shadowRange) || settings.shadowRange <= 0.f ||
+            !std::isfinite(settings.shadowDepthBias) || settings.shadowDepthBias < 0.f ||
+            !std::isfinite(settings.shadowDarkness) || settings.shadowDarkness < 0.f || settings.shadowDarkness > 1.f)
+        {
+            throw std::invalid_argument("Directional shadows require a finite nonzero sun direction, positive range, nonnegative depth bias and darkness in [0,1].");
+        }
+        const auto direction = XMVector3Normalize(XMVectorSet(sun.x, sun.y, sun.z, 0));
+        const float range = settings.shadowRange;
+        const auto center = XMVectorSet(cameraPos.GetX(), cameraPos.GetY(), cameraPos.GetZ(), 1);
+        const auto eye = XMVectorMultiplyAdd(direction, XMVectorReplicate(range * 2.f), center);
+        const auto up = std::fabs(XMVectorGetY(direction)) > 0.95f ?
+            XMVectorSet(0, 0, 1, 0) : XMVectorSet(0, 1, 0, 0);
+        Matrix4 view, projection;
+        view.m_matrix = XMMatrixLookAtRH(eye, center, up);
+        projection.m_matrix = XMMatrixOrthographicRH(range * 2.f, range * 2.f, 0.f, range * 4.f);
+        // Snap the light-space centre to texels so camera translation does not shimmer.
+        const float texel = range * 2.f / 2048.f;
+        view.m_matrix.r[3] = XMVectorSet(
+            std::round(XMVectorGetX(view.m_matrix.r[3]) / texel) * texel,
+            std::round(XMVectorGetY(view.m_matrix.r[3]) / texel) * texel,
+            XMVectorGetZ(view.m_matrix.r[3]), 1.f);
+        result.m_shadowCamera.SetViewMatrix(view);
+        result.m_shadowCamera.SetProjectionMatrix(projection);
+        Frustum shadowFrustum;
+        result.m_shadowCamera.BuildFrustum(shadowFrustum);
+        const auto addCaster = [&](const RenderableInstance& instance)
+        {
+            if (instance.IsValid() && instance.GetVisible() && !instance.m_foreground &&
+                instance.m_renderOrder == RenderOrder::Normal && instance.HasOpaqueMaterials() &&
+                instance.GetRenderable()->HasOwnDrawcalls() &&
+                (instance.GetVisibilityFilterMask() & visSettings.filterMask) != 0)
+            {
+                result.m_shadowCasters.push_back({ &instance, instance.ComputeOpaqueSortingHash() });
+            }
+        };
+        // Deliberately independent of the view frustum and indoor visibility grid.
+        for (const auto& instance : scene->GetRenderableInstances())
+        {
+            if (!instance->IsValid() || !instance->GetVisible() || instance->m_foreground ||
+                instance->m_renderOrder != RenderOrder::Normal ||
+                (instance->GetVisibilityFilterMask() & visSettings.filterMask) == 0) { continue; }
+            instance->UpdateGlobalBounds();
+            if (!shadowFrustum.IsVolumeVisible(instance->GetGlobalBounds())) { continue; }
+            addCaster(*instance);
+            instance->PrepareSubInstancesForRendering();
+            for (const auto& subInstance : instance->m_subInstances) { addCaster(subInstance); }
+        }
+        SortCollection(result.m_shadowCasters);
+        result.m_hasDirectionalShadow = true;
+    }
+
     // set lightmap:
     result.m_lightmap = scene->GetLightmap().get();
 

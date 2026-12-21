@@ -589,7 +589,7 @@ void Level::ApplyFloorSurface(RenderableInstance& instance, byte surface)
     }
 }
 
-RenderableInstancePtr Level::AddStaticCellObject(int x, int y, byte rawVal, HeightLevel atHeight, bool correctInitialPlacement)
+RenderableInstancePtr Level::AddStaticCellObject(int x, int y, byte rawVal, HeightLevel atHeight)
 {
     auto staticGeom0 = m_levelInfo.GetModelAnim(2);
     auto staticGeom1 = m_levelInfo.GetModelAnim(3);
@@ -620,20 +620,6 @@ RenderableInstancePtr Level::AddStaticCellObject(int x, int y, byte rawVal, Heig
             inst->ComputeTransparencyMask();
             inst->SetTransform(matrix);
             inst->UpdateGlobalBounds();
-            // Fresh polygonal floor decals need depth-buffer clearance; saved scenes keep their existing placement.
-            if (correctInitialPlacement && isFloor && !m_isSaveGame && !m_cellArray.GetCell(x, y).IsWaterSurface() &&
-                inst->GetGlobalBounds().IsValid())
-            {
-                const auto& box = inst->GetGlobalBounds().m_box;
-                if (inst->HasWaterMaterials() ||
-                    (box.m_max.GetY() - box.m_min.GetY() <= 2.f * DespToFloat &&
-                        std::abs(center.GetY() - GetHeightAtPos(center)) <= 8.f * DespToFloat))
-                {
-                    center.Set(center.GetX(), GetHeightAtPos(center) + 2.f * DespToFloat, center.GetZ());
-                    inst->SetTranslation(center);
-                    inst->UpdateGlobalBounds();
-                }
-            }
             // no scene yet, but we want to set the tile assignment manually anyway:
             BoundingVolume& vol = inst->ModifyGlobalBounds();
             vol.m_tileRange.m_minX = vol.m_tileRange.m_maxX = (int8_t)x;
@@ -1043,8 +1029,7 @@ void Level::CreateWallGeometry()
                     }
                     else
                     {
-                        // Controlled river variants retain one shared terrain anchor, not puddle-decal placement.
-                        auto inst = AddStaticCellObject(x, y, c, HeightLevel::Floor, floorIndex < 0);
+                        auto inst = AddStaticCellObject(x, y, c, HeightLevel::Floor);
                         if (floorIndex >= 0)
                         {
                             if (c > 31 && !inst)

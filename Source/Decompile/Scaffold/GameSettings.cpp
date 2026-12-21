@@ -58,7 +58,8 @@ namespace Desperabis
         nlohmann::json json;
         try { json = nlohmann::json::parse(text); }
         catch (const nlohmann::json::exception& error) { throw std::invalid_argument(error.what()); }
-        if (!json.is_object() || json.size() != 6 || !json.contains("version") ||
+        if (!json.is_object() || json.size() != (json.contains("shadows") ? 7 : 6) ||
+            (json.contains("shadows") && !json["shadows"].is_boolean()) || !json.contains("version") ||
             !json["version"].is_number_integer() || json["version"] != 1 ||
             !json.contains("fullscreen") || !json["fullscreen"].is_boolean() ||
             !json.contains("keys") || !json["keys"].is_object() || json["keys"].size() != BindingActions.size())
@@ -77,6 +78,7 @@ namespace Desperabis
         GameSettings settings;
         settings.resolution = static_cast<std::uint8_t>(integer(json, "resolution", 2));
         settings.fullscreen = json["fullscreen"].get<bool>();
+        if (json.contains("shadows")) { settings.shadows = json["shadows"].get<bool>(); }
         settings.soundVolume = static_cast<std::uint8_t>(integer(json, "sound_volume", 100));
         settings.musicVolume = static_cast<std::uint8_t>(integer(json, "music_volume", 100));
         for (std::size_t i = 0; i < BindingActions.size(); ++i)
@@ -93,6 +95,7 @@ namespace Desperabis
         nlohmann::json keys = nlohmann::json::object();
         for (std::size_t i = 0; i < BindingActions.size(); ++i) { keys[BindingActions[i]] = settings.keys[i]; }
         return nlohmann::json{{"version",1},{"resolution",settings.resolution},{"fullscreen",settings.fullscreen},
-            {"sound_volume",settings.soundVolume},{"music_volume",settings.musicVolume},{"keys",keys}}.dump(2) + "\n";
+            {"shadows",settings.shadows},{"sound_volume",settings.soundVolume},
+            {"music_volume",settings.musicVolume},{"keys",keys}}.dump(2) + "\n";
     }
 }
